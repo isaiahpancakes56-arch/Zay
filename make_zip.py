@@ -1,28 +1,4 @@
-{
-    "name": "TikTok Pro",
-    "primaryColor": "#FF69B4",
-    "rtl": false,
-    "welcomeText": "Generate new users with ease",
-    "screens": [
-        {
-            "id": "home",
-            "title": "Dashboard"
-        },
-        {
-            "id": "about",
-            "title": "Features"
-        }
-    ],
-    "items": [
-        {
-            "title": "User Profile",
-            "subtitle": "Create realistic profiles"
-        },
-        {
-            "title": "Content Generator",
-            "subtitle": "Produce engaging videos and posts"
-        }
-    ]
+
 }#!/usr/bin/env python3
 # QuestiPhone v4 -> writes ./QuestiPhone/ and ./QuestiPhone-v4.zip   (run: python make_zip.py)
 import os, zipfile
