@@ -1,4 +1,4 @@
-name: v7 build
+name: build
 
 on:
   push:
@@ -8,7 +8,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -21,24 +20,49 @@ jobs:
 
       - name: Generate project (make_zip, v6_qr, v7_fix)
         run: |
+          set -x
           python3 make_zip.py
+
+          echo "--- where did make_zip put the project? ---"
+          ls -la
+          find . -maxdepth 4 -type d -not -path './.git*' | head -60
+          find . -name MainActivity.java -not -path './.git/*' | head -20
+
+          # Normalise: the v6/v7 scripts hardcode ROOT = QuestiPhone
+          if [ ! -f QuestiPhone/app/src/main/java/com/carter/questiphone/MainActivity.java ]; then
+            hit=$(find . -name MainActivity.java -path '*/com/carter/questiphone/*' -not -path './.git/*' | head -1)
+            echo "found MainActivity: $hit"
+            if [ -n "$hit" ]; then
+              root=${hit%/app/src/main/java/*}
+              echo "project root is: $root"
+              if [ "$root" = "." ]; then
+                mkdir -p QuestiPhone
+                for d in app gradle build.gradle build.gradle.kts settings.gradle settings.gradle.kts gradlew gradlew.bat gradle.properties; do
+                  if [ -e "$d" ]; then mv "$d" QuestiPhone/ || true; fi
+                done
+              else
+                rm -rf QuestiPhone
+                mv "$root" QuestiPhone
+              fi
+            fi
+          fi
+
+          ls -la QuestiPhone 2>/dev/null || true
           python3 v6_qr.py
           python3 v7_fix.py
 
       - name: Make gradlew executable
-        run: chmod +x QuestiPhone/gradlew || true
+        run: chmod +x QuestiPhone/gradlew
 
       - name: Build debug APK
         working-directory: QuestiPhone
-        run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: QuestiPhone-debug-apk
+          name: questiphone-debug-apk
           path: |
             QuestiPhone/app/build/outputs/apk/debug/*.apk
             QuestiPhone/app/build/outputs/apk/**/*.apk
