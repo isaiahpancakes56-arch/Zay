@@ -1,4 +1,3 @@
-
 on: [push, workflow_dispatch]
 jobs:
   apk:
@@ -10,6 +9,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: '8.2'}
       - run: python3 remove_signup.py && python3 make_zip_clean.py
+      - run: |
+          F=QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java
+          sed -i '/float x = 12 /,/gd : g/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' $F
+          sed -i '/float x = 15 /,/cs\[i\]/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' $F
       - run: cd QuestiPhone && gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
