@@ -1,33 +1,57 @@
+
 name: apk
+
 on: [push, workflow_dispatch]
+
 jobs:
   apk:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
-        with: {distribution: temurin, java-version: 17}
+        with:
+          distribution: temurin
+          java-version: 17
+
       - uses: gradle/actions/setup-gradle@v4
-        with: {gradle-version: '8.2'}
+        with:
+          gradle-version: '8.2'
+
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
           key: debug-key-v1
-      - run: |
+
+      - name: Setup Android debug key
+        run: |
           mkdir -p ~/.android
-          test -f ~/.android/debug.keystore || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
-      - name: 1 base app (v4 generator from commit adc0c1c)
+          test -f ~/.android/debug.keystore || keytool -genkeypair \
+            -keystore ~/.android/debug.keystore \
+            -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA \
+            -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug"
+
+      - name: 1 base app
         run: |
           curl -fsSL https://raw.githubusercontent.com/isaiahpancakes56-arch/Zay/adc0c1c/make_zip.py -o base_v4.py
           python3 base_v4.py
-      - name: 2 v5 iPhone Cloud patch (your make_zip.py)
+
+      - name: 2 v5 iPhone Cloud patch
         run: python3 make_zip.py
-              - name: 2b fix PhoneUi glyph locals (x/y clash with glyph() params
+
+      - name: 2b fix PhoneUi glyph locals
+        run: |
           F=QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java
+          test -f "$F"
           sed -i '/float x = 12 /,/gd : g/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
           sed -i '/float x = 15 /,/cs\[i\]/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
+
       - name: 3 build apk
         run: cd QuestiPhone && gradle assembleDebug
+
       - uses: actions/upload-artifact@v4
         with:
           name: QuestiPhone-apk
