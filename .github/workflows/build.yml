@@ -1,104 +1,161 @@
-name: Android Build
+import os
 
-on:
-  push:
-    branches: [ main ]
-  workflow_dispatch:
+def patch(rel, old, new):
+    p = os.path.join(ROOT, *rel.split("/"))
+    if not os.path.isfile(p):
+        raise SystemExit("v7: missing " + p + " (run make_zip + v6_qr first)")
+    s = open(p, encoding="utf-8").read()
+    if new in s:
+        return
+    if old not in s:
+        raise SystemExit("v7: anchor not found in " + rel + ": " + old[:70].replace("\n", " "))
+    open(p, "w", encoding="utf-8", newline="\n").write(s.replace(old, new, 1))
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+def v7b():
+    P = "app/src/main/java/com/carter/questiphone/"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+    # 1) Gmail-safe alias: letters/digits only (dots are ignored by Gmail = one inbox)
+    patch(P + "Persona.java",
+          '        String want = base + "." + p.handle + "@" + dom;',
+          r'''        String h = (p.handle == null ? "user" : p.handle.toLowerCase().replaceAll("[^a-z0-9]", ""));
+        if (h.length() > 10) h = h.substring(0, 10);
+        if (h.isEmpty()) h = "user";
+        String want = base + "." + h + p.index + "@" + dom;''')
 
-      - name: Generate project
-        run: |
-          set -x
-          python3 make_zip.py || echo "make_zip exited $?"
+    # 2) every freshly rolled user (new user + reset) gets the fixed alias
+    #    NOTE: r'''...''' so \u2014 stays literal for Java
+    patch(P + "TikTokProActivity.java",
+          r'''        p = Persona.next(this, phone);
+        bind();
+        clearWeb();''',
+          r'''        p = Persona.next(this, phone);
+        p = Persona.fixEmail(this, phone, p);
+        bind();
+        clearWeb();''')
 
-          echo "=== root ==="
-          ls -la
+    # 3) ONE patch for the code hint line (do not split into two searches)
+    patch(P + "TikTokProActivity.java",
+          r'''        p = Persona.next(this, phone);
+        bind();
+        vCode.setText("CODE \u2014 tap Get code");''',
+          r'''        p = Persona.next(this, phone);
+        p = Persona.fixEmail(this, phone, p);
+        bind();
+        vCode.setText("CODE \u2014 Get code, or tap ADD CODE and type the 6 digits");''')
 
-          echo "=== zips found ==="
-          find . -name '*.zip' -not -path './.git/*' -print
+    # 4) always-visible ADD CODE button under the row
+    patch(P + "TikTokProActivity.java",
+          r'''        quick.addView(btn("Code", 0xFF26262F, 0xFFFFFFFF, v -> codeDialog()));
+        quick.addView(btn("Reset app", 0xFFFF5A73, 0xFF16161A, v -> resetTikTokApp()));
+        root.addView(quick, lp(-1, -2));''',
+          r'''        quick.addView(btn("Reset app", 0xFFFF5A73, 0xFF16161A, v -> resetTikTokApp()));
+        root.addView(quick, lp(-1, -2));
+        root.addView(btn("\u2795 ADD CODE \u2014 type the 6 digits from your email",
+                         0xFFFE2C55, 0xFFFFFFFF, v -> codeDialog()), lp(-1, dpi(44)));''')
 
-          while IFS= read -r z; do
-            [ -n "$z" ] || continue
-            echo "unzip $z"
-            unzip -o -q "$z" -d _unz || true
-          done < <(find . -name '*.zip' -not -path './.git/*' -not -path './_unz/*' -print)
+    # 5) dialog wording + buttons
+    patch(P + "TikTokProActivity.java",
+          r'''        tv.setText("Code sent to " + p.email + "\n\u2192 lands in " + Persona.INBOX);''',
+          r'''        tv.setText("Code sent to " + p.email + "\n\u2192 lands in " + Persona.INBOX + "\nPaste it below, tap ADD CODE");''')
 
-          echo "=== MainActivity hunt ==="
-          MA=$(find . -name 'MainActivity.java' -not -path './.git/*' -print | head -1 || true)
-          echo "MA=$MA"
+    patch(P + "TikTokProActivity.java",
+          r'''                .setTitle("TikTok 6-digit code")
+                .setView(box)
+                .setPositiveButton("Fill", (d, w2) -> applyCode(et.getText().toString()))
+                .setNeutralButton("Gmail login", (d, w2) -> passDialog())''',
+          r'''                .setTitle("ADD CODE \u2014 TikTok 6 digits")
+                .setView(box)
+                .setPositiveButton("ADD CODE", (d, w2) -> applyCode(et.getText().toString()))
+                .setNeutralButton("Get from Gmail", (d, w2) -> getCode())''')
 
-          if [ -z "$MA" ]; then
-            echo "::error::No MainActivity.java found anywhere in the repo."
-            find . -maxdepth 4 -not -path './.git/*' | head -100
-            exit 1
-          fi
+    # 6) clearer feedback when the code isn't 6 digits
+    patch(P + "TikTokProActivity.java",
+          'if (!m.find()) { vStatus.setText("That is not a 6-digit code"); return; }',
+          'if (!m.find()) { vStatus.setText("Not a 6-digit code \\u2014 type all 6 digits"); toast("Type the 6 digits from the email"); return; }')
 
-          p="$MA"
-          for i in 1 2 3 4 5 6 7 8; do p=$(dirname "$p"); done
-          echo "project root = $p"
+    patch(P + "TikTokProActivity.java",
+          r'''"  \u2014 tap the code boxes, then tap Code"''',
+          r'''"  \u2014 tap the code boxes, then ADD CODE"''')
 
-          if [ "$p" != "./QuestiPhone" ] && [ "$p" != "QuestiPhone" ]; then
-            rm -rf QuestiPhone
-            mkdir -p QuestiPhone
-            cp -a "$p"/. QuestiPhone/
-          fi
+    # 7) look further back before we also read Spam
+    patch(P + "Inbox.java",
+          "int from = Math.max(1, total - 30);",
+          "int from = Math.max(1, total - 60);")
 
-          ls -la QuestiPhone
+    # 8) really read Spam too (Gmail often files TikTok mail there)
+    patch(P + "Inbox.java",
+          r'''            Folder in = store.getFolder("INBOX");
+            in.open(Folder.READ_ONLY);
+            int total = in.getMessageCount();
+            if (total <= 0) return null;
+            int from = Math.max(1, total - 60);
+            Message[] msgs = in.getMessages(from, total);
+            String fallback = null;
+            for (int i = msgs.length - 1; i >= 0; i--) {
+                Message m = msgs[i];
+                String from_;
+                try {
+                    Address[] a = m.getFrom();
+                    from_ = (a == null || a.length == 0) ? "" : String.valueOf(a[0]).toLowerCase();
+                } catch (Exception ex) { from_ = ""; }
+                String subj = safe(m.getSubject());
+                String body = text(m);
+                String all = subj + "\n" + body;
+                boolean ttFrom = from_.contains("tiktok") || from_.contains("musical.ly") || from_.contains("bytedance");
+                boolean ttAny = ttFrom || all.toLowerCase().contains("tiktok");
+                if (!ttAny) continue;
+                String code = codeIn(all);
+                if (code == null) continue;
+                if (ttFrom) return code;
+                if (fallback == null) fallback = code;
+            }
+            return fallback;''',
+          r'''            String fallback = null;
+            for (String fn : new String[]{"INBOX", "[Gmail]/Spam"}) {
+                Folder in = null;
+                try {
+                    in = store.getFolder(fn);
+                    in.open(Folder.READ_ONLY);
+                    int total = in.getMessageCount();
+                    if (total <= 0) continue;
+                    int from = Math.max(1, total - 60);
+                    Message[] msgs = in.getMessages(from, total);
+                    for (int i = msgs.length - 1; i >= 0; i--) {
+                        Message m = msgs[i];
+                        String from_;
+                        try {
+                            Address[] a = m.getFrom();
+                            from_ = (a == null || a.length == 0) ? "" : String.valueOf(a[0]).toLowerCase();
+                        } catch (Exception ex) { from_ = ""; }
+                        String all = safe(m.getSubject()) + "\n" + text(m);
+                        boolean ttFrom = from_.contains("tiktok") || from_.contains("musical.ly") || from_.contains("bytedance");
+                        if (!(ttFrom || all.toLowerCase().contains("tiktok"))) continue;
+                        String code = codeIn(all);
+                        if (code == null) continue;
+                        if (ttFrom) return code;
+                        if (fallback == null) fallback = code;
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    try { if (in != null && in.isOpen()) in.close(false); } catch (Exception ignored) {}
+                }
+            }
+            return fallback;''')
 
-          for s in v5*.py v6*.py v7*.py; do
-            [ -f "$s" ] || continue
-            echo "=== running $s ==="
-            python3 "$s"
-          done
+    # 9) status text said "tap Code", the button is now ADD CODE
+    patch(P + "TikTokProActivity.java",
+          r'''+ " \u2014 tap Code to type it"''',
+          r'''+ " \u2014 tap ADD CODE to type it"''')
+    patch(P + "TikTokProActivity.java",
+          r'''"No TikTok code in inbox yet \u2014 open Gmail, copy the 6 digits, tap Code"''',
+          r'''"No TikTok code in inbox yet \u2014 open Gmail, copy the 6 digits, then ADD CODE"''')
 
-      - name: Prepare Gradle
-        working-directory: QuestiPhone
-        run: |
-          if [ ! -f settings.gradle ] && [ ! -f settings.gradle.kts ]; then
-            cat > settings.gradle <<'EOF'
-          pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
-          }
-          dependencyResolutionManagement {
-              repositories { google(); mavenCentral() }
-          }
-          rootProject.name = "QuestiPhone"
-          include ':app'
-          EOF
-          fi
-          if [ ! -f build.gradle ] && [ ! -f build.gradle.kts ]; then
-            cat > build.gradle <<'EOF'
-          plugins { id 'com.android.application' version '8.5.2' apply false }
-          EOF
-          fi
-          if [ ! -f ./gradlew ]; then
-            gradle wrapper --gradle-version 8.7
-          fi
-          chmod +x ./gradlew
 
-      - name: Build debug APK
-        working-directory: QuestiPhone
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: questiphone-debug
-          path: QuestiPhone/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+def main():
+    add_deps()
+    w(J + "Inbox.java", INBOX_JAVA)
+    for rel, old, new in PATCHES:
+        patch(rel, old, new)
+    v7b()
+    print("v7.3 OK -> alias + ADD CODE + Gmail reads INBOX + Spam")
