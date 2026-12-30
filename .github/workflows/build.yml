@@ -22,8 +22,7 @@ jobs:
           python3 base_v4.py
       - name: 2 v5 iPhone Cloud patch (your make_zip.py)
         run: python3 make_zip.py
-              - name: 2b fix PhoneUi glyph locals (x/y clash with glyph() params)
-        run: |
+              - name: 2b fix PhoneUi glyph locals (x/y clash with glyph() params
           F=QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java
           sed -i '/float x = 12 /,/gd : g/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
           sed -i '/float x = 15 /,/cs\[i\]/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
