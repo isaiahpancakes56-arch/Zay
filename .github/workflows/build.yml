@@ -1,3 +1,4 @@
+name: apk
 on: [push, workflow_dispatch]
 jobs:
   apk:
@@ -15,14 +16,8 @@ jobs:
       - run: |
           mkdir -p ~/.android
           test -f ~/.android/debug.keystore || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
-      - run: python3 remove_signup.py && python3 make_zip_clean.py
-      - run: |
-          D=QuestiPhone/app/src/main/java/com/carter/questiphone
-          sed -i '/float x = 12 /,/gd : g/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' $D/PhoneUi.java
-          sed -i '/float x = 15 /,/cs\[i\]/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' $D/PhoneUi.java
-          sed -i 's/addDock(dock, safariEntry(), dIcon);/& addDock(dock, e("App Store", 0xFF2BB8FF, 0xFF0A6BFF, PhoneUi.STORE, null, null, "appstore"), dIcon);/' $D/MainActivity.java
-          sed -i 's/pending.put(id, name);/& shelfFile = null; shelfName.setText("Downloading " + name + "..."); shelfGo.setText("WAIT"); shelf.setVisibility(View.VISIBLE);/' $D/SafariActivity.java
-          sed -i 's/else toast("Download failed");/else { toast("Download failed"); shelfName.setText("Download failed"); }/' $D/SafariActivity.java
+      - run: python3 make_zip.py || true
+      - run: python3 v5_cloud.py
       - run: cd QuestiPhone && gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
