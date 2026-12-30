@@ -1,1 +1,17 @@
 
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.2'}
+      - run: python3 remove_signup.py && python3 make_zip_clean.py
+      - run: cd QuestiPhone && gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuestiPhone-apk
+          path: QuestiPhone/app/build/outputs/apk/debug/app-debug.apk
