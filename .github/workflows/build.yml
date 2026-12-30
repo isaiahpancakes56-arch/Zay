@@ -50,8 +50,10 @@ jobs:
 
       - name: 2c v6 QR scanner + TikTok code reader
         run: python3 v6_qr.py
+
       - name: 2d v7 inbox code + QR + reset + app-first
         run: python3 v7_fix.py
+
       - name: 3 build apk
         run: cd QuestiPhone && gradle assembleDebug
 
