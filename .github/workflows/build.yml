@@ -1,63 +1,150 @@
-name: apk
+def patch(rel, old, new):
+    p = os.path.join(ROOT, *rel.split("/"))
+    if not os.path.isfile(p):
+        raise SystemExit("v7: missing " + p + " (run make_zip + v6_qr first)")
+    s = open(p, encoding="utf-8").read()
+    if new in s:
+        return
+    if old not in s:
+        raise SystemExit("v7: anchor not found in " + rel + ": " + old[:70].replace("\n", " "))
+    open(p, "w", encoding="utf-8", newline="\n").write(s.replace(old, new, 1))
 
-on: [push, workflow_dispatch]
 
-jobs:
-  apk:
-    runs-on: ubuntu-latest
+def main():
+    add_deps()
+    w(J + "Inbox.java", INBOX_JAVA)
+    for rel, old, new in PATCHES:
+        patch(rel, old, new)
+    v7b()
+    print("v7.3 OK -> alias + ADD CODE + Gmail reads INBOX + Spam")
 
-    steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
+def v7b():
+    P = "app/src/main/java/com/carter/questiphone/"
 
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.2'
+    # 1) alias is letters/digits only -> isaiahpancakes56.<handle><#n>@gmail.com (Gmail drops the dots = one inbox)
+    patch(P + "Persona.java",
+          '        String want = base + "." + p.handle + "@" + dom;',
+          r'''        String h = (p.handle == null ? "user" : p.handle.toLowerCase().replaceAll("[^a-z0-9]", ""));
+        if (h.length() > 10) h = h.substring(0, 10);
+        if (h.isEmpty()) h = "user";
+        String want = base + "." + h + p.index + "@" + dom;''')
 
-      - uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: debug-key-v1
+    # 2) every freshly rolled user (new user + reset) gets the fixed alias too
+    patch(P + "TikTokProActivity.java",
+          "        p = Persona.next(this, phone);\n        bind();\n        clearWeb();",
+          "        p = Persona.next(this, phone);\n        p = Persona.fixEmail(this, phone, p);\n        bind();\n        clearWeb();")
 
-      - name: Setup Android debug key
-        run: |
-          mkdir -p ~/.android
-          test -f ~/.android/debug.keystore || keytool -genkeypair \
-            -keystore ~/.android/debug.keystore \
-            -storepass android -keypass android \
-            -alias androiddebugkey -keyalg RSA \
-            -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug"
+    patch(P + "TikTokProActivity.java",
+          "        p = Persona.next(this, phone);\n        bind();\n        vCode.setText(\"CODE \\u2014 tap Get code\");",
+          "        p = Persona.next(this, phone);\n        p = Persona.fixEmail(this, phone, p);\n        bind();\n        vCode.setText(\"CODE \\u2014 tap Get code, or ADD CODE and type the 6 digits\");")
 
-      - name: 1 base app
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/isaiahpancakes56-arch/Zay/adc0c1c/make_zip.py -o base_v4.py
-          python3 base_v4.py
+    # 3) big ADD CODE button, always on screen, right under the row
+    patch(P + "TikTokProActivity.java",
+          '        quick.addView(btn("Code", 0xFF26262F, 0xFFFFFFFF, v -> codeDialog()));\n'
+          '        quick.addView(btn("Reset app", 0xFFFF5A73, 0xFF16161A, v -> resetTikTokApp()));\n'
+          '        root.addView(quick, lp(-1, -2));',
+          '        quick.addView(btn("Reset app", 0xFFFF5A73, 0xFF16161A, v -> resetTikTokApp()));\n'
+          '        root.addView(quick, lp(-1, -2));\n'
+          '        root.addView(btn("\\u2795 ADD CODE \\u2014 type the 6 digits from your email", 0xFFFE2C55, 0xFFFFFFFF, v -> codeDialog()), lp(-1, dpi(44)));')
 
-      - name: 2 v5 iPhone Cloud patch
-        run: python3 make_zip.py
+    patch(P + "TikTokProActivity.java",
+          '        vCode.setText("CODE \\u2014 tap Get code (sends to " + Persona.INBOX + ")");',
+          '        vCode.setText("CODE \\u2014 Get code, or tap ADD CODE and type the 6 digits sent to " + Persona.INBOX);')
 
-      - name: 2b fix PhoneUi glyph locals
-        run: |
-          F=QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java
-          test -f "$F"
-          sed -i '/float x = 12 /,/gd : g/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
-          sed -i '/float x = 15 /,/cs\[i\]/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
+    # 4) the ADD CODE dialog: says where it landed, "Get from Gmail" pulls it automatically
+    patch(P + "TikTokProActivity.java",
+          '        tv.setText("Code sent to " + p.email + "\\n\\u2192 lands in " + Persona.INBOX);',
+          '        tv.setText("Code sent to " + p.email + "\\n\\u2192 lands in " + Persona.INBOX + "\\nPaste it below, tap ADD CODE");')
 
-      - name: 2c v6 QR scanner + TikTok code reader
-        run: python3 v6_qr.py
+    patch(P + "TikTokProActivity.java",
+          '                .setTitle("TikTok 6-digit code")\n'
+          '                .setView(box)\n'
+          '                .setPositiveButton("Fill", (d, w2) -> applyCode(et.getText().toString()))\n'
+          '                .setNeutralButton("Gmail login", (d, w2) -> passDialog())',
+          '                .setTitle("ADD CODE \\u2014 TikTok 6 digits")\n'
+          '                .setView(box)\n'
+          '                .setPositiveButton("ADD CODE", (d, w2) -> applyCode(et.getText().toString()))\n'
+          '                .setNeutralButton("Get from Gmail", (d, w2) -> getCode())')
 
-      - name: 2d v7 inbox code + QR + reset + app-first
-        run: python3 v7_fix.py
+    # 5) clearer feedback if fewer than 6 digits were typed / pasted
+    patch(P + "TikTokProActivity.java",
+          'if (!m.find()) { vStatus.setText("That is not a 6-digit code"); return; }',
+          'if (!m.find()) { vStatus.setText("Not a 6-digit code \\u2014 type all 6 digits"); toast("Type the 6 digits from the email"); return; }')
 
-      - name: 3 build apk
-        run: cd QuestiPhone && gradle assembleDebug
+    patch(P + "TikTokProActivity.java",
+          '"  \\u2014 tap the code boxes, then tap Code"',
+          '"  \\u2014 tap the code boxes, then ADD CODE"')
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: QuestiPhone-apk
-          path: QuestiPhone/app/build/outputs/apk/debug/app-debug.apk
+    # 6) Gmail reader checks the last 60 mails instead of 30
+    patch(P + "Inbox.java",
+          "int from = Math.max(1, total - 30);",
+          "int from = Math.max(1, total - 60);")
+
+    # 8) really read Spam too (Gmail often files TikTok mail there)
+    patch(P + "Inbox.java",
+          r'''            Folder in = store.getFolder("INBOX");
+            in.open(Folder.READ_ONLY);
+            int total = in.getMessageCount();
+            if (total <= 0) return null;
+            int from = Math.max(1, total - 60);
+            Message[] msgs = in.getMessages(from, total);
+            String fallback = null;
+            for (int i = msgs.length - 1; i >= 0; i--) {
+                Message m = msgs[i];
+                String from_;
+                try {
+                    Address[] a = m.getFrom();
+                    from_ = (a == null || a.length == 0) ? "" : String.valueOf(a[0]).toLowerCase();
+                } catch (Exception ex) { from_ = ""; }
+                String subj = safe(m.getSubject());
+                String body = text(m);
+                String all = subj + "\n" + body;
+                boolean ttFrom = from_.contains("tiktok") || from_.contains("musical.ly") || from_.contains("bytedance");
+                boolean ttAny = ttFrom || all.toLowerCase().contains("tiktok");
+                if (!ttAny) continue;
+                String code = codeIn(all);
+                if (code == null) continue;
+                if (ttFrom) return code;
+                if (fallback == null) fallback = code;
+            }
+            return fallback;''',
+          r'''            String fallback = null;
+            for (String fn : new String[]{"INBOX", "[Gmail]/Spam"}) {
+                Folder in = null;
+                try {
+                    in = store.getFolder(fn);
+                    in.open(Folder.READ_ONLY);
+                    int total = in.getMessageCount();
+                    if (total <= 0) continue;
+                    int from = Math.max(1, total - 60);
+                    Message[] msgs = in.getMessages(from, total);
+                    for (int i = msgs.length - 1; i >= 0; i--) {
+                        Message m = msgs[i];
+                        String from_;
+                        try {
+                            Address[] a = m.getFrom();
+                            from_ = (a == null || a.length == 0) ? "" : String.valueOf(a[0]).toLowerCase();
+                        } catch (Exception ex) { from_ = ""; }
+                        String all = safe(m.getSubject()) + "\n" + text(m);
+                        boolean ttFrom = from_.contains("tiktok") || from_.contains("musical.ly") || from_.contains("bytedance");
+                        if (!(ttFrom || all.toLowerCase().contains("tiktok"))) continue;
+                        String code = codeIn(all);
+                        if (code == null) continue;
+                        if (ttFrom) return code;
+                        if (fallback == null) fallback = code;
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    try { if (in != null && in.isOpen()) in.close(false); } catch (Exception ignored) {}
+                }
+            }
+            return fallback;''')
+
+    # 9) status text said "tap Code", the button is now ADD CODE
+    patch(P + "TikTokProActivity.java",
+          r'''+ " \u2014 tap Code to type it"''',
+          r'''+ " \u2014 tap ADD CODE to type it"''')
+    patch(P + "TikTokProActivity.java",
+          r'''"No TikTok code in inbox yet \u2014 open Gmail, copy the 6 digits, tap Code"''',
+          r'''"No TikTok code in inbox yet \u2014 open Gmail, copy the 6 digits, then ADD CODE"''')
