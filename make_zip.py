@@ -1,5 +1,4 @@
-
-}#!/usr/bin/env python3
+#!/usr/bin/env python3
 # QuestiPhone v4 -> writes ./QuestiPhone/ and ./QuestiPhone-v4.zip   (run: python make_zip.py)
 import os, zipfile
 
