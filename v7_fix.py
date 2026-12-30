@@ -1,5 +1,15 @@
 # v7_fix.py - run AFTER make_zip.py (v5) and v6_qr.py
 # CI step: "2d v7 code inbox + QR + reset + app-first"  ->  python3 v7_fix.py
+#
+# Fixed in this revision:
+#   - patch() is idempotent: skips anything already applied (safe to re-run after a partial run)
+#   - patch() has fallback "need" markers so a v7.3-variant file does not kill the run
+#   - Inbox.java reads INBOX + Spam + All Mail and returns the NEWEST TikTok code
+#   - Gmail app password no longer goes into cloud backups (android:allowBackup="false")
+#   - add_deps() checks the exact dependency coordinate, not the substring "android-mail"
+#   - launchTikTokPro() is debounced so bind()+newIdentity() cannot double-launch the app
+#   - ClipboardManager fully qualified in dialogs (no missing-import compile risk)
+#   - "none found" messages now say Inbox + Spam
 import os
 
 ROOT = "QuestiPhone"
@@ -14,14 +24,22 @@ def w(rel, txt):
     open(p, "w", encoding="utf-8", newline="\n").write(txt)
 
 
-def patch(rel, old, new):
+def patch(rel, old, new, need=None):
+    """Idempotent patch: returns early when `new` is already in the file.
+    If the exact `old` anchor is gone but all `need` markers exist, the file
+    already carries an equivalent variant (e.g. v7.3), so skip instead of dying."""
     p = os.path.join(ROOT, *rel.split("/"))
     if not os.path.isfile(p):
         raise SystemExit("v7: missing " + p + " (run make_zip + v6_qr first)")
     s = open(p, encoding="utf-8").read()
-    if old not in s:
-        raise SystemExit("v7: anchor not found in " + rel + ": " + old[:70].replace("\n", " "))
-    open(p, "w", encoding="utf-8", newline="\n").write(s.replace(old, new, 1))
+    if new in s:
+        return
+    if old in s:
+        open(p, "w", encoding="utf-8", newline="\n").write(s.replace(old, new, 1))
+        return
+    if need and all(t in s for t in need):
+        return
+    raise SystemExit("v7: anchor not found in " + rel + ": " + old[:70].replace("\n", " "))
 
 
 INBOX_JAVA = r'''package com.carter.questiphone;
@@ -41,11 +59,21 @@ import javax.mail.Part;
 import javax.mail.Session;
 import javax.mail.Store;
 
-/** v7: reads the newest TikTok 6-digit code straight from Gmail (IMAP + 16-char Google App Password). */
+/** v7: reads the newest TikTok 6-digit code from Gmail - Inbox, Spam and All Mail (IMAP + 16-char app password). */
 public class Inbox {
 
     static final Pattern NEAR = Pattern.compile("(?i)(?:code|verification|verify|passcode|login|secure)[^0-9]{0,70}([0-9]{6})(?![0-9])");
     static final Pattern BARE = Pattern.compile("(?<![0-9])([0-9]{6})(?![0-9])");
+
+    /** folder name, how many newest messages to scan. Gmail spells Spam/All Mail differently per locale. */
+    static final Object[][] BOXES = {
+            {"INBOX", 30},
+            {"[Gmail]/Spam", 30},
+            {"[Google Mail]/Spam", 30},
+            {"Spam", 30},
+            {"[Gmail]/All Mail", 40},
+            {"[Google Mail]/All Mail", 40},
+    };
 
     public static String latestCode(String user, String pass) throws Exception {
         Properties props = new Properties();
@@ -58,35 +86,62 @@ public class Inbox {
         String pw = pass == null ? "" : pass.replace(" ", "");
         store.connect("imap.gmail.com", 993, user, pw);
         try {
-            Folder in = store.getFolder("INBOX");
-            in.open(Folder.READ_ONLY);
-            int total = in.getMessageCount();
-            if (total <= 0) return null;
-            int from = Math.max(1, total - 30);
-            Message[] msgs = in.getMessages(from, total);
-            String fallback = null;
-            for (int i = msgs.length - 1; i >= 0; i--) {
-                Message m = msgs[i];
-                String from_;
+            String bestFrom = null;
+            long bestFromT = Long.MIN_VALUE;
+            String bestAny = null;
+            long bestAnyT = Long.MIN_VALUE;
+            for (Object[] b : BOXES) {
+                String name = (String) b[0];
+                int limit = ((Integer) b[1]).intValue();
+                Folder f = null;
                 try {
-                    Address[] a = m.getFrom();
-                    from_ = (a == null || a.length == 0) ? "" : String.valueOf(a[0]).toLowerCase();
-                } catch (Exception ex) { from_ = ""; }
-                String subj = safe(m.getSubject());
-                String body = text(m);
-                String all = subj + "\n" + body;
-                boolean ttFrom = from_.contains("tiktok") || from_.contains("musical.ly") || from_.contains("bytedance");
-                boolean ttAny = ttFrom || all.toLowerCase().contains("tiktok");
-                if (!ttAny) continue;
-                String code = codeIn(all);
-                if (code == null) continue;
-                if (ttFrom) return code;
-                if (fallback == null) fallback = code;
+                    f = store.getFolder(name);
+                    if (f == null || !f.exists()) continue;
+                    f.open(Folder.READ_ONLY);
+                    int total = f.getMessageCount();
+                    if (total <= 0) continue;
+                    int from = Math.max(1, total - limit + 1);
+                    Message[] msgs = f.getMessages(from, total);
+                    for (int i = msgs.length - 1; i >= 0; i--) {
+                        Message m = msgs[i];
+                        String from_;
+                        try {
+                            Address[] a = m.getFrom();
+                            from_ = (a == null || a.length == 0) ? "" : String.valueOf(a[0]).toLowerCase();
+                        } catch (Exception ex) { from_ = ""; }
+                        String subj = safe(m.getSubject());
+                        String body = text(m);
+                        String all = subj + "\n" + body;
+                        boolean ttFrom = from_.contains("tiktok") || from_.contains("musical.ly") || from_.contains("bytedance");
+                        boolean ttAny = ttFrom || all.toLowerCase().contains("tiktok");
+                        if (!ttAny) continue;
+                        String code = codeIn(all);
+                        if (code == null) continue;
+                        long t = when(m);
+                        if (ttFrom) {
+                            if (t > bestFromT) { bestFromT = t; bestFrom = code; }
+                        } else {
+                            if (t > bestAnyT) { bestAnyT = t; bestAny = code; }
+                        }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (f != null) {
+                        try { if (f.isOpen()) f.close(false); } catch (Exception ignored) {}
+                    }
+                }
             }
-            return fallback;
+            if (bestFrom != null) return bestFrom;
+            return bestAny;
         } finally {
             try { store.close(); } catch (Exception ignored) {}
         }
+    }
+
+    static long when(Message m) {
+        try { if (m.getReceivedDate() != null) return m.getReceivedDate().getTime(); } catch (Exception ignored) {}
+        try { if (m.getSentDate() != null) return m.getSentDate().getTime(); } catch (Exception ignored) {}
+        return 0L;
     }
 
     static String codeIn(String text) {
@@ -134,12 +189,17 @@ public class Inbox {
 
 PATCHES = [
     # --- Persona.java
-    ("app/src/main/java/com/carter/questiphone/Persona.java", r'''        String base = sp.getString("base_local", "carter");''', r'''        String base = sp.getString("base_local", "isaiahpancakes56");'''),
+    ("app/src/main/java/com/carter/questiphone/Persona.java",
+     r'''        String base = sp.getString("base_local", "carter");''',
+     r'''        String base = sp.getString("base_local", "isaiahpancakes56");''',
+     ["migrateBase"]),
 
     # --- Persona.java
-    ("app/src/main/java/com/carter/questiphone/Persona.java", r'''    public static void setBase(Context c, int phone, String email) {
+    ("app/src/main/java/com/carter/questiphone/Persona.java",
+     r'''    public static void setBase(Context c, int phone, String email) {
         String t = email == null ? "" : email.trim();
-        if (t.isEmpty()) return;''', r'''    /** v7: every alias is isaiahpancakes56.<handle>@gmail.com - Gmail ignores the dots and delivers it to your one inbox. */
+        if (t.isEmpty()) return;''',
+     r'''    /** v7: every alias is isaiahpancakes56.<handle>@gmail.com - Gmail ignores the dots and delivers it to your one inbox. */
     public static final String INBOX = "isaiahpancakes56@gmail.com";
     public static final String INBOX_LOCAL = "isaiahpancakes56";
 
@@ -178,26 +238,35 @@ PATCHES = [
     public static void setBase(Context c, int phone, String email) {
         String t = email == null ? "" : email.trim();
         if (t.isEmpty()) return;
-        c.getSharedPreferences(prefs(phone), 0).edit().putBoolean("base_custom", true).apply();'''),
+        c.getSharedPreferences(prefs(phone), 0).edit().putBoolean("base_custom", true).apply();''',
+     ["base_custom", "migrateBase"]),
 
     # --- TikTokProActivity.java
-    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java", r'''    TextView vHandle, vEmail, vPass, vBirth, vInvite, vChip, vStatus, vTitle;''', r'''    TextView vHandle, vEmail, vPass, vBirth, vInvite, vChip, vStatus, vTitle, vCode;
+    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java",
+     r'''    TextView vHandle, vEmail, vPass, vBirth, vInvite, vChip, vStatus, vTitle;''',
+     r'''    TextView vHandle, vEmail, vPass, vBirth, vInvite, vChip, vStatus, vTitle, vCode;
     String lastCode = "";
-    android.content.SharedPreferences inboxPrefs() { return getSharedPreferences("tt_inbox", 0); }'''),
+    android.content.SharedPreferences inboxPrefs() { return getSharedPreferences("tt_inbox", 0); }''',
+     ["vCode", "lastCode", "inboxPrefs()"]),
 
     # --- TikTokProActivity.java
-    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java", r'''        farm = Farm.load(this);
+    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java",
+     r'''        farm = Farm.load(this);
         fresh = (it != null && it.getBooleanExtra("fresh", false)) || farm.newUserOnLaunch(phone);
-        p = fresh ? Persona.next(this, phone) : Persona.current(this, phone);''', r'''        farm = Farm.load(this);
+        p = fresh ? Persona.next(this, phone) : Persona.current(this, phone);''',
+     r'''        farm = Farm.load(this);
         Persona.migrateBase(this, phone);
         fresh = (it != null && it.getBooleanExtra("fresh", false)) || farm.newUserOnLaunch(phone);
         p = fresh ? Persona.next(this, phone) : Persona.current(this, phone);
-        p = Persona.fixEmail(this, phone, p);'''),
+        p = Persona.fixEmail(this, phone, p);''',
+     ["Persona.migrateBase", "Persona.fixEmail"]),
 
     # --- TikTokProActivity.java
-    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java", r'''        vStatus.setText((fresh ? "New user #" : "User #") + p.index + " \u00B7 Phone " + phone
+    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java",
+     r'''        vStatus.setText((fresh ? "New user #" : "User #") + p.index + " \u00B7 Phone " + phone
                 + " \u00B7 cookies wiped \u00B7 @" + p.handle);
-    }''', r'''        vStatus.setText((fresh ? "New user #" : "User #") + p.index + " \u00B7 Phone " + phone
+    }''',
+     r'''        vStatus.setText((fresh ? "New user #" : "User #") + p.index + " \u00B7 Phone " + phone
                 + " \u00B7 cookies wiped \u00B7 @" + p.handle);
         if (fresh) {
             copy(p.email, "New user #" + p.index + " \u2014 email copied");
@@ -206,10 +275,13 @@ PATCHES = [
                     vStatus.setText("New user #" + p.index + " \u2192 TikTok Pro app \u00B7 @" + p.handle);
             }, 700);
         }
-    }'''),
+    }''',
+     ["if (fresh)"]),
 
     # --- TikTokProActivity.java
-    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java", r'''        root.addView(hs, lp(-1, -2));''', r'''        root.addView(hs, lp(-1, -2));
+    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java",
+     r'''        root.addView(hs, lp(-1, -2));''',
+     r'''        root.addView(hs, lp(-1, -2));
 
         LinearLayout quick = new LinearLayout(this);
         quick.setGravity(Gravity.CENTER_VERTICAL);
@@ -221,7 +293,7 @@ PATCHES = [
         root.addView(quick, lp(-1, -2));
 
         vCode = new TextView(this);
-        vCode.setText("CODE \u2014 tap Get code (sends to " + Persona.INBOX + ")");
+        vCode.setText("CODE \u2014 tap Get code (checks Inbox + Spam of " + Persona.INBOX + ")");
         vCode.setTextColor(0xFF25F4EE);
         vCode.setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(16));
         vCode.setTypeface(Typeface.create("monospace", Typeface.BOLD));
@@ -229,14 +301,17 @@ PATCHES = [
         vCode.setEllipsize(TextUtils.TruncateAt.END);
         vCode.setPadding(dpi(2), dpi(2), dpi(2), dpi(2));
         vCode.setOnClickListener(v -> { if (lastCode != null && !lastCode.isEmpty()) copy(lastCode, "Code copied"); else codeDialog(); });
-        root.addView(vCode, lp(-1, -2));'''),
+        root.addView(vCode, lp(-1, -2));''',
+     ["codeDialog()"]),
 
     # --- TikTokProActivity.java
-    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java", r'''            } else if (manual) {
+    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java",
+     r'''            } else if (manual) {
                 vStatus.setText("No sign-up form yet \u2014 reach the email form, then tap Autofill");
             }
         });
-    }''', r'''            } else if (manual) {
+    }''',
+     r'''            } else if (manual) {
                 vStatus.setText("No sign-up form yet \u2014 reach the email form, then tap Autofill");
             }
             if (lastCode != null && !lastCode.isEmpty()) fillCode(false);
@@ -289,8 +364,8 @@ PATCHES = [
         final String user = inboxPrefs().getString("user", Persona.INBOX);
         final String pass = inboxPrefs().getString("pass", "");
         if (pass == null || pass.trim().isEmpty()) { passDialog(); return; }
-        vStatus.setText("Checking Gmail inbox\u2026");
-        vCode.setText("CODE \u2014 checking inbox\u2026");
+        vStatus.setText("Checking Gmail Inbox + Spam\u2026");
+        vCode.setText("CODE \u2014 checking Inbox + Spam\u2026");
         new Thread(() -> {
             String code = null; String err = null;
             try { code = Inbox.latestCode(user, pass); }
@@ -298,9 +373,9 @@ PATCHES = [
             final String fc = code, fe = err;
             h.post(() -> {
                 if (fc != null && !fc.isEmpty()) { applyCode(fc); return; }
-                vCode.setText("CODE \u2014 none found yet");
-                if (fe != null) vStatus.setText("Gmail: " + (fe.length() > 80 ? fe.substring(0, 80) : fe) + " \u2014 tap Code to type it");
-                else vStatus.setText("No TikTok code in inbox yet \u2014 open Gmail, copy the 6 digits, tap Code");
+                vCode.setText("CODE \u2014 none in Inbox/Spam yet");
+                if (fe != null) vStatus.setText("Gmail: " + (fe.length() > 80 ? fe.substring(0, 80) : fe) + " \u2014 check Spam, or tap Code to type it");
+                else vStatus.setText("No TikTok code in Inbox or Spam yet \u2014 open Gmail (check Spam), copy the 6 digits, tap Code");
             });
         }).start();
     }
@@ -312,7 +387,7 @@ PATCHES = [
         et.setText(lastCode == null ? "" : lastCode);
         et.setHint("6-digit code");
         try {
-            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (et.getText().length() == 0 && cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
                     && cm.getPrimaryClip().getItemCount() > 0) {
                 CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
@@ -324,7 +399,7 @@ PATCHES = [
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dpi(20), dpi(8), dpi(20), 0);
         TextView tv = new TextView(this);
-        tv.setText("Code sent to " + p.email + "\n\u2192 lands in " + Persona.INBOX);
+        tv.setText("Code sent to " + p.email + "\n\u2192 lands in " + Persona.INBOX + " (Inbox or Spam)");
         tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(12));
         tv.setTextColor(0xFF9BB4D6);
         box.addView(tv, lp(-1, -2));
@@ -343,7 +418,7 @@ PATCHES = [
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dpi(20), dpi(8), dpi(20), 0);
         TextView tv = new TextView(this);
-        tv.setText("Auto-read the code from Gmail. Use a 16-character Google App Password (myaccount.google.com/apppasswords), not your normal password.");
+        tv.setText("Auto-read the code from Gmail Inbox + Spam. Use a 16-character Google App Password (myaccount.google.com/apppasswords), not your normal password.");
         tv.setTextSize(TypedValue.COMPLEX_UNIT_PX, dp(11));
         tv.setTextColor(0xFF9BB4D6);
         box.addView(tv, lp(-1, -2));
@@ -378,17 +453,20 @@ PATCHES = [
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://mail.google.com/mail/mu/?hl=en&q=tiktok")));
         } catch (Throwable t) { toast("Open Gmail and search tiktok"); }
-    }'''),
+    }''',
+     ["fillCode("]),
 
     # --- TikTokProActivity.java
-    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java", r'''    private void newIdentity() {
+    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java",
+     r'''    private void newIdentity() {
         fresh = true;
         p = Persona.next(this, phone);
         bind();
         clearWeb();
         load(Farm.signupUrl(farm, phone));
         vStatus.setText("New user #" + p.index + " on Phone " + phone + " \u2014 @" + p.handle + ", web data wiped");
-    }''', r'''    private void newIdentity() {
+    }''',
+     r'''    private void newIdentity() {
         fresh = true;
         p = Persona.next(this, phone);
         bind();
@@ -400,10 +478,12 @@ PATCHES = [
             load(Farm.signupUrl(farm, phone));
             vStatus.setText("New user #" + p.index + " on Phone " + phone + " \u2014 @" + p.handle + " (no TikTok app \u2192 web signup)");
         }
-    }'''),
+    }''',
+     ["launchTikTokPro", "newIdentity"]),
 
     # --- TikTokProActivity.java
-    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java", r'''    private void resetTikTokApp() {
+    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java",
+     r'''    private void resetTikTokApp() {
         for (String pk : TT_PKGS) {
             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pk));
             if (i.resolveActivity(getPackageManager()) != null) {
@@ -415,11 +495,13 @@ PATCHES = [
             }
         }
         toast("TikTok app not installed here \u2014 the web flow is your new-user path");
-    }''', r'''    private void resetTikTokApp() {
+    }''',
+     r'''    private void resetTikTokApp() {
         new android.app.AlertDialog.Builder(this)
                 .setTitle("Reset TikTok Pro \u00B7 Phone " + phone)
-                .setMessage("Wipes cookies + web data, clears the saved code and rolls a brand-new user #1 on Phone " + phone
-                        + ".\n\nWas: @" + p.handle + " / " + p.email)
+                .setMessage("Wipes cookies + web data, clears the saved code and rolls a brand-new user on Phone " + phone
+                        + ".\n\nWas: @" + p.handle + " / " + p.email
+                        + "\n\nDoes not touch the TikTok app's own storage. To fully reset the app itself: Android Settings \u2192 Apps \u2192 TikTok Pro \u2192 Storage \u2192 Clear storage.")
                 .setPositiveButton("RESET", (d, w2) -> doResetTikTok())
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -439,13 +521,16 @@ PATCHES = [
         p = Persona.next(this, phone);
         bind();
         vCode.setText("CODE \u2014 tap Get code");
+        copy(p.email, "New user #" + p.index + " @" + p.handle + " \u2014 email copied");
         load(Farm.signupUrl(farm, phone));
         vStatus.setText("TikTok Pro reset \u2014 Phone " + phone + " \u2192 user #" + p.index + " @" + p.handle + " \u2192 " + p.email);
         toast("TikTok Pro reset \u2713 user #" + p.index + " @" + p.handle);
-    }'''),
+    }''',
+     ["doResetTikTok"]),
 
     # --- TikTokProActivity.java
-    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java", r'''    private void openTikTok() {
+    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java",
+     r'''    private void openTikTok() {
         for (String pk : TT_PKGS) {
             Intent i = getPackageManager().getLaunchIntentForPackage(pk);
             if (i != null) {
@@ -454,7 +539,8 @@ PATCHES = [
         }
         load("https://www.tiktok.com/foryou");
         toast("App not installed \u2014 opening tiktok.com");
-    }''', r'''    /** v7: finds the installed TikTok Pro / TikTok app (label or package) - Pro wins over plain TikTok, web is last. */
+    }''',
+     r'''    /** v7: finds the installed TikTok Pro / TikTok app (label or package) - Pro wins over plain TikTok, web is last. */
     Intent findTikTokApp() {
         Intent best = null;
         int bestScore = -1;
@@ -484,26 +570,33 @@ PATCHES = [
         return best;
     }
 
+    private static long lastLaunchAt = 0L;
+
     private boolean launchTikTokPro() {
+        long now = System.currentTimeMillis();
+        if (now - lastLaunchAt < 1500L) return true;
         Intent i = findTikTokApp();
         if (i == null) return false;
-        try { startActivity(i); return true; } catch (Throwable t) { return false; }
+        try { startActivity(i); lastLaunchAt = now; return true; } catch (Throwable t) { return false; }
     }
 
     private void openTikTok() {
         if (launchTikTokPro()) return;
         load("https://www.tiktok.com/foryou");
         toast("TikTok app not installed \u2014 opening tiktok.com");
-    }'''),
+    }''',
+     ["findTikTokApp"]),
 
     # --- TikTokProActivity.java
-    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java", r'''        copy(raw, "Code copied");
+    ("app/src/main/java/com/carter/questiphone/TikTokProActivity.java",
+     r'''        copy(raw, "Code copied");
         if (url != null) {
             load(url);
             vStatus.setText(hd != null ? ("Code \u2192 @" + hd + " \u2192 profile") : ("Code \u2192 " + url));
         } else {
             vStatus.setText("Code: " + raw);
-        }''', r'''        copy(raw, "Code copied");
+        }''',
+     r'''        copy(raw, "Code copied");
         if (vCode != null) vCode.setText(hd != null ? ("QR \u2192 @" + hd + "  \u00B7 loading profile")
                 : ("QR \u2192 " + (raw.length() > 30 ? raw.substring(0, 30) + "\u2026" : raw)));
         if (url != null) {
@@ -511,14 +604,17 @@ PATCHES = [
             vStatus.setText(hd != null ? ("QR code \u2192 @" + hd + " \u2192 TikTok profile") : ("QR code \u2192 " + url));
         } else {
             vStatus.setText("QR code: " + raw);
-        }'''),
+        }''',
+     ["vCode.setText"]),
 
     # --- QrScanActivity.java
-    ("app/src/main/java/com/carter/questiphone/QrScanActivity.java", r'''        try {
+    ("app/src/main/java/com/carter/questiphone/QrScanActivity.java",
+     r'''        try {
             Result r = reader.decodeWithState(bitmap(rotate90(data, w, h), h, w));
             if (r != null) return r.getText();
         } catch (Throwable ignored) {}
-        return null;''', r'''        try {
+        return null;''',
+     r'''        try {
             Result r = reader.decodeWithState(bitmap(rotate90(data, w, h), h, w));
             if (r != null) return r.getText();
         } catch (Throwable ignored) {}
@@ -532,19 +628,25 @@ PATCHES = [
             Result r = reader.decodeWithState(bitmap(r270, h, w));
             if (r != null) return r.getText();
         } catch (Throwable ignored) {}
-        return null;'''),
+        return null;''',
+     ["rotate90(rotate90"]),
 
     # --- QrScanActivity.java
-    ("app/src/main/java/com/carter/questiphone/QrScanActivity.java", r'''        btns.addView(btn("Scan again", 0x33FFFFFF, 0xFFFFFFFF, v -> rescan()));''', r'''        btns.addView(btn("Type code", 0x33FFFFFF, 0xFFFFFFFF, v -> typeCode()));
-        btns.addView(btn("Scan again", 0x33FFFFFF, 0xFFFFFFFF, v -> rescan()));'''),
+    ("app/src/main/java/com/carter/questiphone/QrScanActivity.java",
+     r'''        btns.addView(btn("Scan again", 0x33FFFFFF, 0xFFFFFFFF, v -> rescan()));''',
+     r'''        btns.addView(btn("Type code", 0x33FFFFFF, 0xFFFFFFFF, v -> typeCode()));
+        btns.addView(btn("Scan again", 0x33FFFFFF, 0xFFFFFFFF, v -> rescan()));''',
+     ["typeCode()"]),
 
     # --- QrScanActivity.java
-    ("app/src/main/java/com/carter/questiphone/QrScanActivity.java", r'''    private void rescan() {''', r'''    private void typeCode() {
+    ("app/src/main/java/com/carter/questiphone/QrScanActivity.java",
+     r'''    private void rescan() {''',
+     r'''    private void typeCode() {
         final android.widget.EditText et = new android.widget.EditText(this);
         et.setSingleLine(true);
         et.setHint("@handle, tiktok.com/@user, link, or 6-digit code");
         try {
-            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
                 CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
                 if (cs != null) et.setText(cs.toString().trim());
@@ -561,10 +663,12 @@ PATCHES = [
                 .show();
     }
 
-    private void rescan() {'''),
+    private void rescan() {''',
+     ["private void typeCode()"]),
 
     # --- MainActivity.java
-    ("app/src/main/java/com/carter/questiphone/MainActivity.java", r'''        if ("newuser".equals(a.special)) {
+    ("app/src/main/java/com/carter/questiphone/MainActivity.java",
+     r'''        if ("newuser".equals(a.special)) {
             Persona np = Persona.next(this, phone);
             toast("New user @" + np.handle + " ready on Phone " + phone);
             Intent ti = new Intent(this, TikTokProActivity.class);
@@ -572,20 +676,24 @@ PATCHES = [
             ti.putExtra("fresh", true);
             startActivity(ti);
             return;
-        }''', r'''        if ("newuser".equals(a.special)) {
+        }''',
+     r'''        if ("newuser".equals(a.special)) {
             Intent ti = new Intent(this, TikTokProActivity.class);
             ti.putExtra("phone", phone);
             ti.putExtra("fresh", true);
             startActivity(ti);
             return;
-        }'''),
+        }''',
+     ["ti.putExtra(\"fresh\", true)"]),
 ]
 
 
 def add_deps():
     p = os.path.join(ROOT, "app", "build.gradle")
+    if not os.path.isfile(p):
+        raise SystemExit("v7: missing " + p + " (run make_zip + v6_qr first)")
     s = open(p, encoding="utf-8").read()
-    if "android-mail" in s:
+    if "com.sun.mail:android-mail" in s:
         return
     if not s.endswith("\n"):
         s += "\n"
@@ -596,12 +704,30 @@ def add_deps():
     open(p, "w", encoding="utf-8", newline="\n").write(s)
 
 
+def harden_manifest():
+    """Keep the Gmail app password out of cloud backups."""
+    p = os.path.join(ROOT, "app", "src", "main", "AndroidManifest.xml")
+    if not os.path.isfile(p):
+        return
+    s = open(p, encoding="utf-8").read()
+    if 'android:allowBackup="false"' in s:
+        return
+    if 'android:allowBackup="true"' in s:
+        s = s.replace('android:allowBackup="true"', 'android:allowBackup="false"', 1)
+    elif "android:allowBackup" not in s and "<application" in s:
+        s = s.replace("<application", '<application android:allowBackup="false"', 1)
+    else:
+        return
+    open(p, "w", encoding="utf-8", newline="\n").write(s)
+
+
 def main():
     add_deps()
+    harden_manifest()
     w(J + "Inbox.java", INBOX_JAVA)
-    for rel, old, new in PATCHES:
-        patch(rel, old, new)
-    print("v7 OK -> code inbox isaiahpancakes56@gmail.com + Get code/Code + QR 4-way + Type code + Reset app + TikTok Pro app first")
+    for rel, old, new, need in PATCHES:
+        patch(rel, old, new, need)
+    print("v7 OK -> code inbox isaiahpancakes56@gmail.com (Inbox+Spam) + Get code/Code + QR 4-way + Type code + Reset app + TikTok Pro app first")
 
 
 if __name__ == "__main__":
