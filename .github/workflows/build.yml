@@ -16,9 +16,14 @@ jobs:
       - run: |
           mkdir -p ~/.android
           test -f ~/.android/debug.keystore || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
-      - run: python3 make_zip.py || true
-      - run: python3 v5_cloud.py
-      - run: cd QuestiPhone && gradle assembleDebug
+      - name: 1 base app (v4 generator from commit adc0c1c)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/isaiahpancakes56-arch/Zay/adc0c1c/make_zip.py -o base_v4.py
+          python3 base_v4.py
+      - name: 2 v5 iPhone Cloud patch (your make_zip.py)
+        run: python3 make_zip.py
+      - name: 3 build apk
+        run: cd QuestiPhone && gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: QuestiPhone-apk
