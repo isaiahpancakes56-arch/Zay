@@ -1,4 +1,4 @@
-name: Android Build
+name: v7 build
 
 on:
   push:
@@ -19,48 +19,27 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Accept Android SDK licenses
-        run: |
-          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          SM=""
-          for c in "$SDK/cmdline-tools/latest/bin/sdkmanager" \
-                   "$SDK/cmdline-tools"/*/bin/sdkmanager \
-                   "$SDK/tools/bin/sdkmanager"; do
-            if [ -x "$c" ]; then SM="$c"; break; fi
-          done
-          if [ -z "$SM" ]; then
-            echo "No sdkmanager found - skipping license step"
-          else
-            echo "Using $SM"
-            yes | "$SM" --licenses > /dev/null 2>&1 || true
-            "$SM" --list_installed | head -40 || true
-          fi
-
-      - name: Generate project and apply v7 patches
+      - name: Generate project (make_zip, v6_qr, v7_fix)
         run: |
           python3 make_zip.py
           python3 v6_qr.py
           python3 v7_fix.py
 
+      - name: Make gradlew executable
+        run: chmod +x QuestiPhone/gradlew || true
+
       - name: Build debug APK
         working-directory: QuestiPhone
         run: |
-          if [ -x ./gradlew ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
-          else
-            gradle assembleDebug --no-daemon --stacktrace
-          fi
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
 
       - name: Upload APK
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: questiphone-debug-apk
-          path: QuestiPhone/app/build/outputs/apk/debug/*.apk
+          name: QuestiPhone-debug-apk
+          path: |
+            QuestiPhone/app/build/outputs/apk/debug/*.apk
+            QuestiPhone/app/build/outputs/apk/**/*.apk
           if-no-files-found: warn
