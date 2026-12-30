@@ -13,18 +13,30 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Generate Android project
+        run: |
+          python3 make_zip.py
+          python3 v6_qr.py
+          python3 v7_fix.py
+          echo "--- top level after generation ---"
+          ls -la
       - name: Build debug APK
         run: |
-          W="$(find . -name gradlew -not -path '*/build/*' | head -n1)"
-          echo "wrapper: ${W:-none found}"
-          if [ -n "$W" ]; then
-            cd "$(dirname "$W")"
+          G="$(find . -name settings.gradle -o -name settings.gradle.kts | head -n1 | sed 's|^\./||')"
+          echo "gradle root: ${G:-none}"
+          if [ -z "$G" ]; then
+            echo "::error::Generators did not produce a Gradle project."
+            ls -R . | head -n 100
+            exit 1
+          fi
+          cd "$(dirname "$G")"
+          if [ -f gradlew ]; then
             chmod +x gradlew
             ./gradlew assembleDebug --no-daemon
           else
-            echo "::error::No gradlew in repo - the Android sources are not committed."
-            ls -R . | head -n 60
-            exit 1
+            gradle assembleDebug --no-daemon
           fi
       - uses: actions/upload-artifact@v4
         with:
