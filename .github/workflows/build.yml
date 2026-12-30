@@ -19,5 +19,20 @@ jobs:
           ./gradlew assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
+              - name: Build debug APK
+        run: |
+          W="$(find . -name gradlew -not -path '*/build/*' | head -n1)"
+          echo "wrapper: ${W:-none found}"
+          if [ -n "$W" ]; then
+            cd "$(dirname "$W")"
+            chmod +x gradlew
+            ./gradlew assembleDebug --no-daemon
+          else
+            echo "::error::No gradlew in repo — the Android sources are not committed."
+            ls -R . | head -n 60
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
           name: questiphone-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: "**/build/outputs/apk/debug/*.apk"  
