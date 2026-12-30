@@ -1,4 +1,3 @@
-
 name: apk
 
 on: [push, workflow_dispatch]
@@ -48,6 +47,9 @@ jobs:
           test -f "$F"
           sed -i '/float x = 12 /,/gd : g/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
           sed -i '/float x = 15 /,/cs\[i\]/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
+
+      - name: 2c v6 QR scanner + TikTok code reader
+        run: python3 v6_qr.py
 
       - name: 3 build apk
         run: cd QuestiPhone && gradle assembleDebug
