@@ -494,7 +494,7 @@ def main():
     patch(J + "MainActivity.java",
           r'''        home.add(e("Phone Cloud", 0xFF2E8BFF, 0xFF0A5BD6, PhoneUi.REFRESH, null, null, "farm"));''',
           r'''        home.add(e("Phone Cloud", 0xFF2E8BFF, 0xFF0A5BD6, PhoneUi.REFRESH, null, null, "farm"));
-        home.add(e("QR Scan", 0xFF25F4EE, 0xFF0F1116, PhoneUi.CAMERA, "SCAN", null, null, "qrscan"));''')
+        home.add(e("QR Scan", 0xFF25F4EE, 0xFF0F1116, PhoneUi.CAMERA, "SCAN", null, "qrscan"));''')
 
     patch(J + "MainActivity.java",
           r'''        if ("allapps".equals(a.special)) { showPage(1); return; }''',
