@@ -34,7 +34,14 @@ jobs:
 
           F=QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java
           sed -i '/float x = 12 /,/gd : g/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
-          sed -i '/float x = 15 /,/cs\[i\]/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
+          sed -i '/float x = 15 /,/cs\[i\]/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"      - name: Add TikTok Pro clones + redirect
+        env:
+          TIKTOK_APK_URL: ${{ secrets.TIKTOK_APK_URL }}
+          TIKTOK_CLONES: '3'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apksigner zipalign unzip > /dev/null
+          python3 v9_tiktokpro.py
 
       - name: Fix duplicate Java resources
         run: |
