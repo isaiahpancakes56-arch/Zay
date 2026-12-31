@@ -52,20 +52,31 @@ jobs:
           python3 -u /tmp/v4_base.py
 
           test -s QuestiPhone/app/src/main/java/com/carter/questiphone/MainActivity.java
-          test -s QuestiPhone/app/src/main/java/com/carter/questiphone/SafariActivity.java
           test -s QuestiPhone/app/build.gradle
 
-          echo "Original v4 project restored"
-
-      - name: 2 patch scripts
+      - name: 2 Run all patch scripts
         run: |
+          set -euo pipefail
+
           for s in $(printf '%s\n' make_zip.py v*_*.py 2>/dev/null | sort -V -u); do
             [ -f "$s" ] || continue
             echo "== $s"
-            python3 -u "$s" || echo "::warning::$s exited non-zero (continuing)"
+            python3 -u "$s"
           done
 
-      - name: 3 Fix duplicate Java resources
+      - name: 3 Verify TikTok Pro integration
+        run: |
+          set -euo pipefail
+
+          J="QuestiPhone/app/src/main/java/com/carter/questiphone"
+          A="QuestiPhone/app/src/main/assets"
+
+          test -s "$J/TikTokProInApp.java"
+          test -s "$A/tiktokpro_app.html"
+
+          echo "TikTok Pro integration files found"
+
+      - name: 4 Fix duplicate Java resources
         run: |
           set -euo pipefail
 
@@ -93,21 +104,16 @@ jobs:
           }
           """
               p.write_text(s)
-
-          print("Duplicate Java resources fixed")
           PY
 
-      - name: 4 Fix PhoneUi Java variable collisions
+      - name: 5 Fix PhoneUi Java variable collisions
         run: |
           set -euo pipefail
 
           python3 - <<'PY'
           from pathlib import Path
 
-          p = Path(
-              "QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java"
-          )
-
+          p = Path("QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java")
           s = p.read_text()
 
           replacements = [
@@ -133,15 +139,46 @@ jobs:
               if old in s:
                   s = s.replace(old, new, 1)
               elif new not in s:
-                  raise SystemExit(
-                      "PhoneUi.java expected code not found: " + old
-                  )
+                  raise SystemExit("PhoneUi expected code not found: " + old)
 
           p.write_text(s)
-          print("PhoneUi variable collisions fixed")
           PY
 
-      - name: 5 Build APK
+      - name: 6 Repair TikTok Pro Cloud button
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("QuestiPhone/app/src/main/java")
+
+          files = list(root.rglob("TikTokProActivity.java"))
+
+          if not files:
+              print("TikTokProActivity.java not present; checking other generated Java files")
+              files = list(root.rglob("*.java"))
+
+          fixed_count = 0
+
+          for p in files:
+              s = p.read_text()
+              fixed, count = re.subn(
+                  r'TikTokProInApp\.open\(this\)\s*;\s*/\*\s*v12 in-app\s*\*/',
+                  'TikTokProInApp.open(this) /* v12 in-app */',
+                  s
+              )
+
+              if count:
+                  p.write_text(fixed)
+                  fixed_count += count
+                  print("Fixed:", p)
+
+          print("Cloud button syntax repairs:", fixed_count)
+          PY
+
+      - name: 7 Build APK
         run: |
           set -euo pipefail
 
@@ -151,9 +188,7 @@ jobs:
 
           test -s app/build/outputs/apk/debug/app-debug.apk
 
-          echo "APK successfully built"
-
-      - name: 6 Upload APK
+      - name: 8 Upload APK
         uses: actions/upload-artifact@v4
         if: success()
         with:
