@@ -55,7 +55,7 @@ jobs:
           test -s QuestiPhone/app/src/main/java/com/carter/questiphone/SafariActivity.java
           test -s QuestiPhone/app/build.gradle
 
-          echo "Original QuestiPhone base restored"
+          echo "Original v4 project restored"
 
       - name: 2 Apply all patches
         run: |
@@ -87,11 +87,12 @@ jobs:
           p = Path("QuestiPhone/app/build.gradle")
           s = p.read_text()
 
-          marker = "META-INF/LICENSE.md"
+          marker = "questiphone-duplicate-metadata-fix"
 
-          if marker not in s or "META-INF/NOTICE.md" not in s:
+          if marker not in s:
               s = s.rstrip() + """
 
+          // questiphone-duplicate-metadata-fix
           android {
               packaging {
                   resources {
@@ -103,24 +104,68 @@ jobs:
               }
           }
           """
-
               p.write_text(s)
 
-          print("Duplicate license and notice resources excluded")
+          print("Duplicate Java resources fixed")
           PY
 
-      - name: 4 Build APK
+      - name: 4 Fix PhoneUi Java variable collisions
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path(
+              "QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java"
+          )
+
+          s = p.read_text()
+
+          replacements = [
+              (
+                  "float x = 12 + c * 20, y = 14 + r * 19;",
+                  "float gx = 12 + c * 20, gy = 14 + r * 19;"
+              ),
+              (
+                  "rr(cv, r == 0 ? gd : g, x, y, x + 15, y + 14, 4);",
+                  "rr(cv, r == 0 ? gd : g, gx, gy, gx + 15, gy + 14, 4);"
+              ),
+              (
+                  "float x = 15 + (i % 3) * 24, y = 15 + (i / 3) * 24;",
+                  "float gx = 15 + (i % 3) * 24, gy = 15 + (i / 3) * 24;"
+              ),
+              (
+                  "rr(cv, fill(cs[i]), x, y, x + 20, y + 20, 6);",
+                  "rr(cv, fill(cs[i]), gx, gy, gx + 20, gy + 20, 6);"
+              )
+          ]
+
+          for old, new in replacements:
+              if old in s:
+                  s = s.replace(old, new, 1)
+              elif new not in s:
+                  raise SystemExit(
+                      "PhoneUi.java expected code not found: " + old
+                  )
+
+          p.write_text(s)
+          print("PhoneUi variable collisions fixed")
+          PY
+
+      - name: 5 Build APK
         run: |
           set -euo pipefail
 
           cd QuestiPhone
+
           gradle assembleDebug --no-daemon
 
           test -s app/build/outputs/apk/debug/app-debug.apk
 
           echo "APK successfully built"
 
-      - name: 5 Upload APK
+      - name: 6 Upload APK
         uses: actions/upload-artifact@v4
         if: success()
         with:
