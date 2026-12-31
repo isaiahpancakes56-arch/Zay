@@ -43,67 +43,88 @@ jobs:
       - name: 1 Restore original project
         run: |
           set -euo pipefail
+
           curl -fL --retry 3 \
             https://raw.githubusercontent.com/isaiahpancakes56-arch/Zay/08748f5/make_zip.py \
             -o /tmp/v4_base.py
+
           python3 -u /tmp/v4_base.py
+
           test -s QuestiPhone/app/src/main/java/com/carter/questiphone/MainActivity.java
           test -s QuestiPhone/app/build.gradle
 
-      - name: 2 Fix TikTok Pro patcher
+      - name: 2 Fix TikTok Pro patcher indentation
         run: |
           set -euo pipefail
+
           python3 - <<'PY'
           from pathlib import Path
 
           p = Path("v12_tiktok_inapp.py")
+
           if not p.is_file():
               raise SystemExit("v12_tiktok_inapp.py is missing")
 
           s = p.read_text(encoding="utf-8")
-          old = '            res.append("TikTokProInApp.open(this); /* v12 in-app */")\n            hits += 1'
-          new = '''            res.append("TikTokProInApp.open(this)")
-            if semi:
-                res.append(";")
-            res.append(" /* v12 in-app */")
-            hits += 1'''
+
+          old = (
+              '            res.append("TikTokProInApp.open(this); /* v12 in-app */")\n'
+              '            hits += 1'
+          )
+
+          new = (
+              '            res.append("TikTokProInApp.open(this)")\n'
+              '            if semi:\n'
+              '                res.append(";")\n'
+              '            res.append(" /* v12 in-app */")\n'
+              '            hits += 1'
+          )
 
           if old in s:
               s = s.replace(old, new, 1)
               p.write_text(s, encoding="utf-8")
-              print("Fixed v12 semicolon generation")
+              print("TikTok Pro patcher fixed")
           elif new not in s:
-              raise SystemExit("Could not safely locate v12 patcher code")
+              raise SystemExit("Could not locate the original v12 patcher block")
           else:
-              print("v12 patcher already fixed")
+              print("TikTok Pro patcher already fixed")
+
+          compile(s, str(p), "exec")
+          print("v12 Python syntax verified")
           PY
 
-      - name: 3 Run patch scripts
+      - name: 3 Run all patch scripts
         run: |
           set -euo pipefail
+
           for s in $(printf '%s\n' make_zip.py v*_*.py 2>/dev/null | sort -V -u); do
             [ -f "$s" ] || continue
             echo "Running $s"
             python3 -u "$s"
           done
 
-      - name: 4 Verify TikTok Pro files
+      - name: 4 Verify TikTok Pro integration
         run: |
           set -euo pipefail
+
           J="QuestiPhone/app/src/main/java/com/carter/questiphone"
           A="QuestiPhone/app/src/main/assets"
+
           test -s "$J/TikTokProInApp.java"
           test -s "$A/tiktokpro_app.html"
-          echo "TikTok Pro files found"
+
+          echo "TikTok Pro integration files found"
 
       - name: 5 Fix duplicate Java resources
         run: |
           set -euo pipefail
+
           python3 - <<'PY'
           from pathlib import Path
 
           p = Path("QuestiPhone/app/build.gradle")
           s = p.read_text()
+
           marker = "questiphone-duplicate-metadata-fix"
 
           if marker not in s:
@@ -127,6 +148,7 @@ jobs:
       - name: 6 Fix PhoneUi variable collisions
         run: |
           set -euo pipefail
+
           python3 - <<'PY'
           from pathlib import Path
 
@@ -134,21 +156,29 @@ jobs:
           s = p.read_text()
 
           replacements = [
-              ("float x = 12 + c * 20, y = 14 + r * 19;",
-               "float gx = 12 + c * 20, gy = 14 + r * 19;"),
-              ("rr(cv, r == 0 ? gd : g, x, y, x + 15, y + 14, 4);",
-               "rr(cv, r == 0 ? gd : g, gx, gy, gx + 15, gy + 14, 4);"),
-              ("float x = 15 + (i % 3) * 24, y = 15 + (i / 3) * 24;",
-               "float gx = 15 + (i % 3) * 24, gy = 15 + (i / 3) * 24;"),
-              ("rr(cv, fill(cs[i]), x, y, x + 20, y + 20, 6);",
-               "rr(cv, fill(cs[i]), gx, gy, gx + 20, gy + 20, 6);")
+              (
+                  "float x = 12 + c * 20, y = 14 + r * 19;",
+                  "float gx = 12 + c * 20, gy = 14 + r * 19;"
+              ),
+              (
+                  "rr(cv, r == 0 ? gd : g, x, y, x + 15, y + 14, 4);",
+                  "rr(cv, r == 0 ? gd : g, gx, gy, gx + 15, gy + 14, 4);"
+              ),
+              (
+                  "float x = 15 + (i % 3) * 24, y = 15 + (i / 3) * 24;",
+                  "float gx = 15 + (i % 3) * 24, gy = 15 + (i / 3) * 24;"
+              ),
+              (
+                  "rr(cv, fill(cs[i]), x, y, x + 20, y + 20, 6);",
+                  "rr(cv, fill(cs[i]), gx, gy, gx + 20, gy + 20, 6);"
+              )
           ]
 
           for old, new in replacements:
               if old in s:
                   s = s.replace(old, new, 1)
               elif new not in s:
-                  raise SystemExit("PhoneUi expected code not found: " + old)
+                  raise SystemExit("PhoneUi code not found: " + old)
 
           p.write_text(s)
           PY
@@ -156,25 +186,29 @@ jobs:
       - name: 7 Repair TikTok Pro Java syntax
         run: |
           set -euo pipefail
+
           python3 - <<'PY'
           from pathlib import Path
           import re
 
           root = Path("QuestiPhone/app/src/main/java")
+
           if not root.is_dir():
               raise SystemExit("Generated Java directory missing")
+
+          total = 0
 
           for p in root.rglob("*.java"):
               s = p.read_text(encoding="utf-8")
 
-              # Remove the illegal semicolon inside the Cloud lambda.
+              # Fix the Cloud button lambda.
               s, a = re.subn(
                   r'(->\s*TikTokProInApp\.open\(this\))\s*;\s*(/\*\s*v12 in-app\s*\*/)',
                   r'\1 \2',
                   s
               )
 
-              # Restore the semicolon on the normal launch statement.
+              # Restore the semicolon after normal launch calls.
               s, b = re.subn(
                   r'(TikTokProInApp\.open\(this\))\s*(/\*\s*v12 in-app\s*\*/)\s*(?=lastLaunchAt\s*=)',
                   r'\1; \2 ',
@@ -183,24 +217,31 @@ jobs:
 
               if a or b:
                   p.write_text(s, encoding="utf-8")
-                  print("Repaired", p, a + b, "location(s)")
+                  total += a + b
+                  print("Repaired:", p, "fixes:", a + b)
+
+          print("Total TikTok Pro repairs:", total)
 
           for p in root.rglob("*.java"):
               s = p.read_text(encoding="utf-8")
+
               if re.search(r'->\s*TikTokProInApp\.open\(this\)\s*;', s):
-                  raise SystemExit("Invalid Cloud lambda remains: " + str(p))
+                  raise SystemExit("Cloud lambda syntax still invalid: " + str(p))
+
               if re.search(
                   r'TikTokProInApp\.open\(this\)\s*/\*\s*v12 in-app\s*\*/\s*lastLaunchAt\s*=',
                   s
               ):
-                  raise SystemExit("Missing launch semicolon: " + str(p))
+                  raise SystemExit("Launch semicolon still missing: " + str(p))
           PY
 
       - name: 8 Build APK
         run: |
           set -euo pipefail
+
           cd QuestiPhone
           gradle assembleDebug --no-daemon
+
           test -s app/build/outputs/apk/debug/app-debug.apk
 
       - name: 9 Upload APK
