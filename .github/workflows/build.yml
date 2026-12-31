@@ -17,15 +17,25 @@ jobs:
           gradle-version: '8.7'
       - name: Generate Android project
         run: |
+          # 1) the v4 base generator, pulled from this repo's own history (before make_zip.py was overwritten with the v5 patch)
+          curl -fsSL https://raw.githubusercontent.com/isaiahpancakes56-arch/Zay/08748f5/make_zip.py -o v4_base.py
+          python3 v4_base.py
+          # 2) v5 patch (current make_zip.py), then v6, v7, v8
           python3 make_zip.py
           python3 v6_qr.py
           python3 v7_fix.py
+          python3 v8_codes.py
+          # 3) PhoneUi.glyph(Canvas cv, int type, float x, float y, float s) already has x/y -> rename the shadowed x/y in CALC + FOLDER
+          F=QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java
+          sed -i '/float x = 12 /,/gd : g/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
+          sed -i '/float x = 15 /,/cs\[i\]/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
+          grep -c gx "$F"
           echo "--- top level after generation ---"
           ls -la
       - name: Build debug APK
         run: |
           G="$(find . -name settings.gradle -o -name settings.gradle.kts | head -n1 | sed 's|^\./||')"
-          echo "gradle root: ${G:-none}"
+          echo "gradle root: $G"
           if [ -z "$G" ]; then
             echo "::error::Generators did not produce a Gradle project."
             ls -R . | head -n 100
