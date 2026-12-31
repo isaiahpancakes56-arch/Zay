@@ -1,89 +1,604 @@
-name: Build APK
+#!/usr/bin/env python3
+"""v10_tiktokpro.py - run after v8_codes.py, before the Gradle build.
+v10: 'Generate new user' launches the TikTok Pro APK that is on the phone
+     (sideloaded / unknown-sources APK first), never the website."""
+import glob, json, os, re, shutil, struct, subprocess, sys, zipfile
+from pathlib import Path
 
-on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
-      - master
+ROOT = Path("QuestiPhone")
+SRC  = ROOT / "app" / "src" / "main"
+JDIR = SRC / "java"
+PKGD = JDIR / "com" / "carter" / "questiphone"
+TKD  = SRC / "assets" / "tk"
+WORK = Path("tk_build")
+NCLONES = max(1, min(9, int(os.environ.get("TIKTOK_CLONES", "3") or "3")))
+APK_URL = (os.environ.get("TIKTOK_APK_URL") or "").strip()
+PRO     = (os.environ.get("TIKTOK_PRO_PKG") or "").strip()   # optional pin, e.g. com.tiktok.pro
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+def sh(cmd):
+    print("+", " ".join(str(x) for x in cmd))
+    subprocess.run([str(x) for x in cmd], check=True)
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+def which(name):
+    p = shutil.which(name)
+    if p: return p
+    roots = [os.environ.get("ANDROID_HOME", ""), os.environ.get("ANDROID_SDK_ROOT", ""),
+             "/usr/local/lib/android/sdk"]
+    for r in roots:
+        if not r: continue
+        for pat in ("/build-tools/*/" + name, "/cmdline-tools/*/bin/" + name):
+            g = sorted(glob.glob(r + pat))
+            if g: return g[-1]
+    return name
 
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+def axml_package(data):
+    if len(data) < 8 or struct.unpack_from("<H", data, 0)[0] != 0x0003: return None
+    pos = struct.unpack_from("<H", data, 2)[0]; strings = []
+    while pos + 8 <= len(data):
+        t, _hs, sz = struct.unpack_from("<HHI", data, pos)
+        if sz <= 0: break
+        if t == 0x0001:
+            cnt, _sc, flags, sstart, _st = struct.unpack_from("<IIIII", data, pos + 8)
+            offs = struct.unpack_from("<" + "I" * cnt, data, pos + 28)
+            base = pos + sstart; utf8 = bool(flags & 0x100)
+            for o in offs:
+                p = base + o
+                if utf8:
+                    n = data[p]; p += 1
+                    if n & 0x80: n = ((n & 0x7F) << 8) | data[p]; p += 1
+                    m = data[p]; p += 1
+                    if m & 0x80: m = ((m & 0x7F) << 8) | data[p]; p += 1
+                    strings.append(data[p:p + m].decode("utf-8", "replace"))
+                else:
+                    n = struct.unpack_from("<H", data, p)[0]; p += 2
+                    if n & 0x8000:
+                        n = ((n & 0x7FFF) << 16) | struct.unpack_from("<H", data, p)[0]; p += 2
+                    strings.append(data[p:p + 2 * n].decode("utf-16le", "replace"))
+        elif t == 0x0102:
+            name_idx = struct.unpack_from("<I", data, pos + 20)[0]
+            if name_idx < len(strings) and strings[name_idx] == "manifest":
+                astart, asize, acount = struct.unpack_from("<HHH", data, pos + 24)
+                ap = pos + 16 + astart
+                for i in range(acount):
+                    q = ap + i * asize
+                    aname, raw = struct.unpack_from("<II", data, q + 4)
+                    if aname < len(strings) and strings[aname] == "package":
+                        if raw != 0xFFFFFFFF and raw < len(strings): return strings[raw]
+                        dtype = data[q + 15]; dval = struct.unpack_from("<I", data, q + 16)[0]
+                        if dtype == 0x03 and dval < len(strings): return strings[dval]
+        pos += sz
+    return None
 
-      - name: Generate Android project
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/isaiahpancakes56-arch/Zay/08748f5/make_zip.py -o v4_base.py
-          python3 v4_base.py
-          python3 make_zip.py
-          python3 v6_qr.py
-          python3 v7_fix.py
-          python3 v8_codes.py
+def read_package(apk):
+    a2 = which("aapt2")
+    try:
+        o = subprocess.run([a2, "dump", "packagename", str(apk)], capture_output=True, text=True)
+        if o.returncode == 0 and o.stdout.strip(): return o.stdout.strip().split()[0]
+    except Exception: pass
+    try:
+        a1 = which("aapt")
+        o = subprocess.run([a1, "dump", "badging", str(apk)], capture_output=True, text=True)
+        m = re.search(r"package: name='([^']+)'", o.stdout or "")
+        if m: return m.group(1)
+    except Exception: pass
+    with zipfile.ZipFile(apk) as z:
+        return axml_package(z.read("AndroidManifest.xml"))
 
-          F=QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java
-          sed -i '/float x = 12 /,/gd : g/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
-          sed -i '/float x = 15 /,/cs\[i\]/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
-      - name: Add TikTok Pro clones + redirect
-        env:
-          TIKTOK_APK_URL: ${{ secrets.TIKTOK_APK_URL }}
-          TIKTOK_CLONES: '3'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq apksigner zipalign unzip > /dev/null
-          python3 v9_tiktokpro.py
+# ---------- 1. find base APK (optional in v10) ----------
+CANDS = [Path("tiktokpro/base.apk"), Path("base.apk")] \
+    + sorted(Path("tiktokpro").glob("*.apk")) \
+    + sorted(Path(".").glob("*.apk"))
+base = None
+for c in CANDS:
+    if c.exists():
+        base = c
+        break
+if base is None and APK_URL:
+    base = Path("tiktokpro/base.apk")
+    base.parent.mkdir(parents=True, exist_ok=True)
+    sh(["curl", "-fL", APK_URL, "-o", str(base)])
+if base is None:
+    base_pkg = (os.environ.get("TIKTOK_PKG") or PRO or "com.zhiliaoapp.musically").strip()
+    NCLONES = 0
+    print("v10: no bundled base.apk -> 0 clones; the app will use the TikTok APK(s) already on the phone")
+else:
+    base_pkg = read_package(base)
+    if not base_pkg:
+        sys.exit("v10: could not read package name from " + str(base))
+print("v10: base package =", base_pkg, "| clones =", NCLONES, "| pinned pro =", PRO or "(auto-detect)")
 
-      - name: Fix duplicate Java resources
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
+# ---------- 2. build clones ----------
+WORK.mkdir(exist_ok=True); TKD.mkdir(parents=True, exist_ok=True)
+clone_names = []
+for i in range(1, NCLONES + 1):
+    sfx = "x%02d" % i
+    if len(base_pkg) < 8 or "." in base_pkg[-len(sfx):] or base_pkg[-len(sfx) - 1] == ".":
+        sys.exit("v10: base package too short to rename safely: " + base_pkg)
+    new_pkg = base_pkg[:-len(sfx)] + sfx
+    clone_names.append(new_pkg)
+    ks = WORK / ("ks%d.jks" % i)
+    if not ks.exists():
+        sh(["keytool", "-genkeypair", "-keystore", ks, "-storepass", "android", "-keypass", "android",
+            "-alias", "k", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
+            "-dname", "CN=tk%d" % i])
+    tmp = WORK / ("c%d.zip" % i)
+    olds = [base_pkg.encode(), base_pkg.encode("utf-16le")]
+    news = [new_pkg.encode(), new_pkg.encode("utf-16le")]
+    with zipfile.ZipFile(base) as zin, zipfile.ZipFile(tmp, "w") as zout:
+        for info in zin.infolist():
+            fn = info.filename
+            if info.is_dir(): continue
+            up = fn.upper()
+            if up.startswith("META-INF/") and up.rsplit(".", 1)[-1] in ("RSA", "DSA", "EC", "SF", "MF"):
+                continue
+            data = zin.read(fn)
+            if fn == "AndroidManifest.xml" or fn == "resources.arsc" or fn.endswith(".dex") or fn.startswith("assets/"):
+                for o, n in zip(olds, news):
+                    data = data.replace(o, n)
+            ct = zipfile.ZIP_STORED if (fn == "resources.arsc" or fn.endswith(".so")) else info.compress_type
+            ni = zipfile.ZipInfo(fn, date_time=info.date_time)
+            ni.external_attr = info.external_attr
+            zout.writestr(ni, data, compress_type=ct)
+    ali = WORK / ("a%d.apk" % i)
+    out = TKD / ("tk%d.apk" % i)
+    sh([which("zipalign"), "-f", "-p", "4", tmp, ali])
+    sh([which("apksigner"), "sign", "--ks", ks, "--ks-pass", "pass:android", "--key-pass", "pass:android",
+        "--v1-signing-enabled", "true", "--v2-signing-enabled", "true", "--out", out, ali])
+    print("v10: built", out, "as", new_pkg)
 
-          p = Path("QuestiPhone/app/build.gradle")
-          s = p.read_text()
+(TKD / "tk_config.json").write_text(json.dumps({"base": base_pkg, "pro": PRO, "clones": clone_names}))
 
-          block = """
-              packaging {
-                  resources {
-                      excludes += [
-                          'META-INF/LICENSE.md',
-                          'META-INF/NOTICE.md'
-                      ]
-                  }
-              }
-          """
+# ---------- 3. TikTokPro.java ----------
+TikTokPro = r'''package com.carter.questiphone;
 
-          if "packaging {" not in s:
-              s = s.replace("android {", "android {" + block, 1)
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.webkit.WebView;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
-          p.write_text(s)
-          print("Duplicate Java resource exclusions configured.")
-          PY
+public class TikTokPro {
+    static final String TAG = "TikTokPro";
+    static String base = "com.zhiliaoapp.musically";
+    static String pro  = "";                  // pinned Pro package (TIKTOK_PRO_PKG), optional
+    static JSONArray clones = new JSONArray();
+    static boolean cfg = false;
+    static int cur = 0;                       // current slot
+    static int bump = 0;                      // >0 => generate() pressed -> rotate
 
-      - name: Build debug APK
-        run: |
-          cd QuestiPhone
+    public static Context app() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            return (Context) at.getMethod("currentApplication").invoke(null);
+        } catch (Throwable t) { return null; }
+    }
 
-          if [ -f gradlew ]; then
-            chmod +x gradlew
-            ./gradlew clean assembleDebug --no-daemon
-          else
-            echo "Gradle wrapper missing; using installed Gradle."
-            gradle clean assembleDebug --no-daemon
-          fi
+    static void cfg(Context c) {
+        if (cfg || c == null) return;
+        cfg = true;
+        try {
+            InputStream is = c.getAssets().open("tk/tk_config.json");
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] b = new byte[8192]; int n;
+            while ((n = is.read(b)) > 0) bo.write(b, 0, n);
+            is.close();
+            JSONObject o = new JSONObject(new String(bo.toByteArray(), "UTF-8"));
+            base = o.optString("base", base);
+            pro  = o.optString("pro", pro);
+            clones = o.optJSONArray("clones");
+            if (clones == null) clones = new JSONArray();
+        } catch (Throwable t) { }
+    }
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: questiphone-debug
-          path: QuestiPhone/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
+    static boolean installed(Context c, String pkg) {
+        if (c == null || pkg == null || pkg.length() == 0) return false;
+        try { c.getPackageManager().getApplicationInfo(pkg, 0); return true; }
+        catch (Throwable t) { return false; }
+    }
+
+    // "" / packageinstaller / filemanager = you sideloaded it; "com.android.vending" = Play Store
+    static String instSource(Context c, String pkg) {
+        try {
+            PackageManager pm = c.getPackageManager();
+            if (Build.VERSION.SDK_INT >= 30) {
+                Object info = pm.getClass().getMethod("getInstallSourceInfo", String.class).invoke(pm, pkg);
+                Object v = info.getClass().getMethod("getInitiatingPackageName").invoke(info);
+                if (v == null) v = info.getClass().getMethod("getInstallingPackageName").invoke(info);
+                return v == null ? "" : String.valueOf(v);
+            }
+        } catch (Throwable t) { }
+        try {
+            String a = c.getPackageManager().getInstallerPackageName(pkg);
+            return a == null ? "" : a;
+        } catch (Throwable t) { return ""; }
+    }
+
+    static boolean sideloaded(Context c, String pkg) {
+        return instSource(c, pkg).toLowerCase().indexOf("vending") < 0;
+    }
+
+    static boolean tiktokish(String p) {
+        if (p == null) return false;
+        String q = p.toLowerCase();
+        return q.indexOf("tiktok") >= 0 || q.indexOf("musically") >= 0
+            || q.indexOf("trill") >= 0 || q.indexOf("zhiliaoapp") >= 0 || q.indexOf("douyin") >= 0;
+    }
+
+    static boolean cloneName(String p) {
+        if (p == null) return false;
+        for (int i = 0; i < clones.length(); i++) if (p.equals(clones.optString(i, ""))) return true;
+        return false;
+    }
+
+    static int assetSlot(String pkg) {              // which tk<N>.apk is this package?
+        for (int i = 0; i < clones.length(); i++) if (pkg.equals(clones.optString(i, ""))) return i;
+        return -1;
+    }
+
+    // every TikTok-family APK really on the phone, best match first:
+    // sideloaded (unknown sources) > "pro" name/label > real app > Lite (.go) > our clones
+    static List<String> installedTikTok(final Context c) {
+        List<String> keys = new ArrayList<String>();
+        if (c == null) return keys;
+        final PackageManager pm = c.getPackageManager();
+        final Map<String, Integer> score = new HashMap<String, Integer>();
+
+        // A) anything that answers a tiktok.com https link
+        try {
+            List<ResolveInfo> rl = pm.queryIntentActivities(
+                new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/")), 0);
+            for (int i = 0; i < rl.size(); i++) {
+                ResolveInfo ri = rl.get(i);
+                if (ri.activityInfo != null && ri.activityInfo.packageName != null)
+                    score.put(ri.activityInfo.packageName, 1);
+            }
+        } catch (Throwable t) { }
+
+        // B) anything whose package id or app name looks like TikTok (mods often drop the https filter)
+        try {
+            List<PackageInfo> ps = pm.getInstalledPackages(0);
+            for (int i = 0; i < ps.size(); i++) {
+                String p = ps.get(i).packageName;
+                if (p == null || p.equals(c.getPackageName())) continue;
+                boolean hit = tiktokish(p);
+                if (!hit) {
+                    try {
+                        String lab = String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(p, 0))).toLowerCase();
+                        hit = lab.indexOf("tiktok") >= 0 || lab.indexOf("musically") >= 0;
+                    } catch (Throwable t) { }
+                }
+                if (hit) score.put(p, 1);
+            }
+        } catch (Throwable t) { }
+
+        // C) pinned Pro + bundled base/clones
+        if (pro.length() > 0) score.put(pro, 1);
+        if (base.length() > 0) score.put(base, 1);
+        for (int i = 0; i < clones.length(); i++) {
+            String p = clones.optString(i, "");
+            if (p.length() > 0) score.put(p, 1);
+        }
+
+        for (String p : score.keySet()) {
+            if (p.equals(c.getPackageName()) || !installed(c, p)) continue;
+            int s = 0;
+            if (sideloaded(c, p)) s += 40;                  // the APK YOU installed
+            String lp = p.toLowerCase();
+            if (lp.indexOf("pro") >= 0) s += 15;
+            if (pro.length() > 0 && p.equals(pro)) s += 100;
+            try {
+                String lab = String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(p, 0))).toLowerCase();
+                if (lab.indexOf("pro") >= 0) s += 15;
+            } catch (Throwable t) { }
+            if (tiktokish(p)) s += 10;
+            if (lp.endsWith(".go")) s -= 20;                // TikTok Lite -> last
+            if (cloneName(p)) s -= 5;                       // clones behind the real ones
+            if (p.equals(base)) s += 2;
+            score.put(p, s);
+            keys.add(p);
+        }
+        Collections.sort(keys, new Comparator<String>() {
+            public int compare(String a, String b) {
+                int x = score.get(a), y = score.get(b);
+                if (x != y) return y - x;
+                return a.compareTo(b);
+            }
+        });
+        return keys;
+    }
+
+    // phone APKs first, then bundle clones (lazy-installed), then base
+    static List<String> list(Context c) {
+        cfg(c);
+        List<String> out = new ArrayList<String>();
+        List<String> live = installedTikTok(c);
+        for (int i = 0; i < live.size(); i++) if (!out.contains(live.get(i))) out.add(live.get(i));
+        for (int i = 0; i < clones.length(); i++) {
+            String p = clones.optString(i, "");
+            if (p.length() > 0 && !out.contains(p)) out.add(p);
+        }
+        if (out.isEmpty()) out.add(base);
+        return out;
+    }
+
+    static String firstInstalled(Context c) {
+        List<String> all = list(c);
+        for (int i = 0; i < all.size(); i++) if (installed(c, all.get(i))) return all.get(i);
+        return null;
+    }
+
+    static boolean isNewUser(String url) {
+        String u = url == null ? "" : url.toLowerCase();
+        return u.contains("signup") || u.contains("sign-up") || u.contains("sign_up")
+            || u.contains("register") || u.contains("create")
+            || u.contains("newuser") || u.contains("new_user");
+    }
+
+    static int slotNow(Context c) {
+        List<String> all = list(c);
+        int n = all.size();
+        if (n <= 0) return -1;
+        if (cur < 0 || cur >= n) cur = 0;
+        for (int k = 0; k < n; k++) {
+            int idx = (cur + k) % n;
+            if (installed(c, all.get(idx))) { cur = idx; return idx; }
+        }
+        return cur;   // nothing installed yet -> install this slot
+    }
+
+    // every generate() press moves to the next slot; first press = the Pro APK on the phone
+    static int slotFor(Context c, String url) {
+        List<String> all = list(c);
+        int n = all.size();
+        if (n <= 0) return -1;
+        boolean rotate = bump > 0 || isNewUser(url);
+        bump = 0;
+        if (cur < 0 || cur >= n) cur = 0;
+        else if (rotate) cur = (cur + 1) % n;
+        return slotNow(c);
+    }
+
+    static String intentUrl(String url, String pkg) {
+        String u = url == null ? "www.tiktok.com" : url.trim();
+        int i = u.indexOf("://");
+        if (i >= 0) u = u.substring(i + 3);
+        if (u.equals("www.tiktok.com")) u = u + "/";
+        return "intent://" + u + "#Intent;scheme=https;package=" + pkg + ";end";
+    }
+
+    static void browser(Context c, String url) {
+        try {
+            c.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Throwable t) { }
+    }
+
+    // pinned https -> intent:// -> launcher by component -> getLaunchIntentForPackage
+    static boolean launch(Context c, String pkg, String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.setPackage(pkg);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            if (i.resolveActivity(c.getPackageManager()) != null) { c.startActivity(i); return true; }
+        } catch (Throwable t) { }
+        try {
+            Intent j = Intent.parseUri(intentUrl(url, pkg), Intent.URI_INTENT_SCHEME);
+            j.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(j);
+            return true;
+        } catch (Throwable t) { }
+        try {
+            Intent m = new Intent(Intent.ACTION_MAIN);
+            m.addCategory(Intent.CATEGORY_LAUNCHER);
+            m.setPackage(pkg);
+            List<ResolveInfo> rl = c.getPackageManager().queryIntentActivities(m, 0);
+            if (rl != null && rl.size() > 0 && rl.get(0).activityInfo != null) {
+                Intent k = new Intent(Intent.ACTION_MAIN);
+                k.addCategory(Intent.CATEGORY_LAUNCHER);
+                k.setClassName(pkg, rl.get(0).activityInfo.name);
+                k.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                c.startActivity(k);
+                return true;
+            }
+        } catch (Throwable t) { }
+        try {
+            Intent k = c.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (k != null) { k.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); c.startActivity(k); return true; }
+        } catch (Throwable t) { }
+        return false;
+    }
+
+    static boolean launchOther(Context c, String url, String notThis) {
+        List<String> all = installedTikTok(c);
+        for (int i = 0; i < all.size(); i++) {
+            String p = all.get(i);
+            if (p.equals(notThis)) continue;
+            if (launch(c, p, url)) return true;
+        }
+        return false;
+    }
+
+    public static String link(String url) { return url; }
+
+    public static Intent intent(String url) {
+        Context c = app();
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            if (c != null) {
+                List<String> all = list(c);
+                int idx = slotNow(c);
+                if (idx >= 0 && idx < all.size()) i.setPackage(all.get(idx));
+            }
+        } catch (Throwable t) { }
+        return i;
+    }
+
+    public static void generate(String url) {
+        bump++;
+        if (url == null || url.trim().length() == 0) url = "https://www.tiktok.com/";
+        open(url);
+    }
+
+    public static void open(final String url) {
+        final Context c = app();
+        if (c == null || url == null) return;
+        final List<String> all = list(c);
+        if (all.isEmpty()) { browser(c, url); return; }
+        final int idx = slotFor(c, url);
+        if (idx < 0) { browser(c, url); return; }
+        final String pkg = all.get(idx);
+        Log.i(TAG, "open " + url + " -> slot " + idx + " " + pkg + "  all=" + all);
+        if (installed(c, pkg)) {
+            if (launch(c, pkg, url)) return;
+            if (launchOther(c, url, pkg)) return;
+            browser(c, url); return;
+        }
+
+        final int as = assetSlot(pkg);
+        if (as < 0) {                       // not a bundled clone -> use whatever is installed
+            String use = firstInstalled(c);
+            if (use != null && launch(c, use, url)) return;
+            browser(c, url); return;
+        }
+        installClone(c, as);
+        new Thread(new Runnable() {
+            public void run() {
+                for (int t = 0; t < 240; t++) {          // wait up to ~120s for install
+                    if (installed(c, pkg)) break;
+                    try { Thread.sleep(500); } catch (Throwable e) { break; }
+                }
+                final String use = installed(c, pkg) ? pkg : firstInstalled(c);
+                if (use == null) return;
+                new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    public void run() { launch(c, use, url); }
+                });
+            }
+        }).start();
+    }
+
+    public static void load(WebView w, String url) {
+        if (w == null) return;
+        if (url != null && url.contains("tiktok.com")) { open(url); return; }
+        if (url != null && url.startsWith("intent:")) {
+            try {
+                Intent i = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                w.getContext().startActivity(i);
+                return;
+            } catch (Throwable t) { }
+        }
+        w.loadUrl(url);
+    }
+
+    public static void load(WebView w, String url, Map<String, String> h) { load(w, url); }
+
+    public static void boot(final Context c) {
+        cfg(c);
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    for (int i = 0; i < clones.length(); i++) {
+                        String p = clones.optString(i, "");
+                        if (p.length() > 0 && !installed(c, p)) installClone(c, i);
+                    }
+                } catch (Throwable t) { }
+            }
+        }).start();
+    }
+
+    public static void installClone(Context c, int slot) {
+        if (c == null) return;
+        InputStream in = null; PackageInstaller.Session ses = null;
+        try {
+            PackageInstaller pi = c.getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionParams sp =
+                new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            int id = pi.createSession(sp);
+            ses = pi.openSession(id);
+            in = c.getAssets().open("tk/tk" + (slot + 1) + ".apk");
+            OutputStream out = ses.openWrite("base.apk", 0, -1);
+            byte[] b = new byte[65536]; int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            out.flush(); ses.fsync(out); out.close(); in.close();
+            int fl = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 31) fl |= PendingIntent.FLAG_MUTABLE;
+            PendingIntent pend = PendingIntent.getBroadcast(c, id,
+                new Intent("com.carter.questiphone.TK_INSTALLED").setPackage(c.getPackageName()), fl);
+            ses.commit(pend.getIntentSender());
+        } catch (Throwable t) {
+            try { if (in != null) in.close(); } catch (Throwable e) { }
+            try { if (ses != null) ses.abandon(); } catch (Throwable e) { }
+        }
+    }
+}
+'''
+PKGD.mkdir(parents=True, exist_ok=True)
+(PKGD / "TikTokPro.java").write_text(TikTokPro, encoding="utf-8")
+print("v10: wrote TikTokPro.java")
+
+# ---------- 4. rewire tiktok URLs + loadUrl (no double-wrap) ----------
+INTENT_RE = re.compile(r'new\s+Intent\s*\(\s*(?:Intent\.)?ACTION_VIEW\s*,\s*Uri\.parse\s*\(\s*"(https?://[^"]*tiktok\.com[^"]*)"\s*\)\s*\)')
+URL_RE    = re.compile(r'(?<!TikTokPro\.link\()"(https?://[^"]*tiktok\.com[^"]*)"')
+LOAD_RE   = re.compile(r'(?<![\w.])(\w+(?:\.\w+)*)\.loadUrl\s*\(\s*')
+MARK = "\x00" * 8
+patched = 0
+for f in sorted(JDIR.rglob("*.java")):
+    if f.name == "TikTokPro.java": continue
+    s = f.read_text(encoding="utf-8"); o = s
+    s, n1 = INTENT_RE.subn(lambda m: 'TikTokPro.intent("%s")' % m.group(1), s)
+    s = s.replace('TikTokPro.intent("https://', 'TikTokPro.intent("' + MARK)
+    s, n2 = URL_RE.subn(lambda m: 'TikTokPro.link("%s")' % m.group(1), s)
+    s = s.replace('TikTokPro.intent("' + MARK, 'TikTokPro.intent("https://')
+    s, n3 = LOAD_RE.subn(r'TikTokPro.load(\1, ', s)
+    if s != o:
+        f.write_text(s, encoding="utf-8"); patched += n1 + n2 + n3
+        print("v10: rewired %s  (intents=%d urls=%d loadUrl=%d)" % (f, n1, n2, n3))
+print("v10: total tiktok hooks =", patched)
+if patched == 0:
+    print("v10: WARNING - no tiktok.com URL in java; check PhoneUi.java")
+
+# ---------- 5. boot() in Activity.onCreate ----------
+for f in sorted(JDIR.rglob("*.java")):
+    if f.name == "TikTokPro.java": continue
+    s = f.read_text(encoding="utf-8")
+    if ("TikTokPro.boot" not in s) and (re.search(r'extends\s+\w*Activity', s) or f.name == "MainActivity.java"):
+        s2 = re.sub(r'(super\.onCreate\s*\([^;]*\)\s*;)',
+                    r'\1\n        com.carter.questiphone.TikTokPro.boot(this);', s, count=1)
+        if s2 != s:
+            f.write_text(s2, encoding="utf-8"); print("v10: boot() ->", f)
+
+# ---------- 6. manifest permissions + queries ----------
+mf = next(SRC.rglob("AndroidManifest.xml"))
+m = mf.read_text(encoding="utf-8")
+if "REQUEST_INSTALL_PACKAGES" not in m:
+    pk = "".join('        <package android:name="%s"/>\n' % p for p in [base_pkg] + clone_names)
+    block = ('    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n'
+             '    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>\n'
+             '    <queries>\n' + pk +
+             '        <intent><action android:name="android.intent.action.VIEW"/>'
+             '<data android:scheme="https"/></intent>\n    </queries>\n\n    <application')
+    m = m.replace("<application", block, 1)
+    mf.write_text(m, encoding="utf-8"); print("v10: manifest patched")
+
+shutil.rmtree(WORK, ignore_errors=True)
+print("v10: DONE  clones:", ", ".join(clone_names))
