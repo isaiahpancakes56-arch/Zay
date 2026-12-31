@@ -1,3 +1,4 @@
+
 name: Build APK
 
 on:
@@ -39,25 +40,39 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+
           p = Path("QuestiPhone/app/build.gradle")
           s = p.read_text()
+
           block = """
               packaging {
                   resources {
-                      excludes += ['META-INF/LICENSE.md', 'META-INF/NOTICE.md']
+                      excludes += [
+                          'META-INF/LICENSE.md',
+                          'META-INF/NOTICE.md'
+                      ]
                   }
               }
           """
+
           if "packaging {" not in s:
               s = s.replace("android {", "android {" + block, 1)
+
           p.write_text(s)
+          print("Duplicate Java resource exclusions configured.")
           PY
 
       - name: Build debug APK
         run: |
           cd QuestiPhone
-          chmod +x gradlew
-          ./gradlew clean assembleDebug --no-daemon
+
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew clean assembleDebug --no-daemon
+          else
+            echo "Gradle wrapper missing; using installed Gradle."
+            gradle clean assembleDebug --no-daemon
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
