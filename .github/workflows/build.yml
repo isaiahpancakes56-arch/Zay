@@ -1,30 +1,22 @@
-        - name: Fix duplicate Java resources
-          run: |
-            python3 - <<'PY'
-            from pathlib import Path
+      - name: Fix duplicate Java resources
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
 
-            p = Path("QuestiPhone/app/build.gradle")
-            s = p.read_text()
+          p = Path("QuestiPhone/app/build.gradle")
+          s = p.read_text()
 
-            marker = "packaging {"
-            if marker not in s:
-                s = s.replace(
-                    "android {",
-                    """android {
-                packaging {
-                    resources {
-                        excludes += [
-                            'META-INF/LICENSE.md',
-                            'META-INF/NOTICE.md'
-                        ]
-                    }
-                }
-            """,
-                    1
-                )
-            else:
-                print("Packaging block already exists; check its exclusions.")
+          block = """
+              packaging {
+                  resources {
+                      excludes += ['META-INF/LICENSE.md', 'META-INF/NOTICE.md']
+                  }
+              }
+          """
 
-            p.write_text(s)
-            print("Duplicate Java resource exclusions configured.")
-            PY
+          if "packaging {" not in s:
+              s = s.replace("android {", "android {" + block, 1)
+
+          p.write_text(s)
+          print("Resource exclusions added.")
+          PY
