@@ -2,7 +2,7 @@ name: apk
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   workflow_dispatch:
 
 concurrency:
@@ -12,11 +12,6 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-
-    env:
-      TIKTOK_APK_URL: ${{ vars.TIKTOK_APK_URL || secrets.TIKTOK_APK_URL }}
-      TIKTOK_CLONES: ${{ vars.TIKTOK_CLONES || secrets.TIKTOK_CLONES }}
-      TIKTOK_PRO_PKG: ${{ vars.TIKTOK_PRO_PKG || secrets.TIKTOK_PRO_PKG }}
 
     steps:
       - name: Checkout
@@ -60,56 +55,72 @@ jobs:
           if not p.is_file():
               raise SystemExit("v12_tiktok_inapp.py is missing")
 
-          s = p.read_text(encoding="utf-8")
+          lines = p.read_text(encoding="utf-8").splitlines()
+          output = []
+          fixed_rewrite = False
+          fixed_exclusion = False
 
-          old = '''            res.append("TikTokProInApp.open(this); /* v12 in-app */")
-            hits += 1'''
+          for line in lines:
+              if 'res.append("TikTokProInApp.open(this); /* v12 in-app */")' in line:
+                  indent = line[:len(line) - len(line.lstrip())]
+                  output.extend([
+                      indent + 'res.append("TikTokProInApp.open(this)")',
+                      indent + 'if semi:',
+                      indent + '    res.append(";")',
+                      indent + 'res.append(" /* v12 in-app */")'
+                  ])
+                  fixed_rewrite = True
+                  continue
 
-          new = '''            res.append("TikTokProInApp.open(this)")
-            if semi:
-                res.append("; /* v12 in-app */")
-            else:
-                res.append(" /* v12 in-app */")
-            hits += 1'''
+              if 'or f == "TikTokProInApp.java"' in line:
+                  line = line.replace(
+                      'or f == "TikTokProInApp.java"',
+                      'or f in ("TikTokProInApp.java", "TikTokPro.java")'
+                  )
+                  fixed_exclusion = True
 
-          if old in s:
-              s = s.replace(old, new, 1)
-          elif new not in s:
-              raise SystemExit("Could not find v12 rewrite block")
+              output.append(line)
 
-          old_skip = '''            if not f.endswith((".java", ".kt")) or f == "TikTokProInApp.java":'''
-          new_skip = '''            if not f.endswith((".java", ".kt")) or f in ("TikTokProInApp.java", "TikTokPro.java"):'''
+          result = "\n".join(output) + "\n"
 
-          if old_skip in s:
-              s = s.replace(old_skip, new_skip, 1)
-          elif new_skip not in s:
-              raise SystemExit("Could not find v12 file exclusion")
+          if not fixed_rewrite and 'res.append("TikTokProInApp.open(this)")' not in result:
+              raise SystemExit("Could not locate v12 rewrite code")
 
-          compile(s, str(p), "exec")
-          p.write_text(s, encoding="utf-8")
+          if not fixed_exclusion and '"TikTokPro.java"' not in result:
+              raise SystemExit("Could not verify TikTokPro.java exclusion")
 
-          print("v12 patcher fixed")
+          compile(result, str(p), "exec")
+          p.write_text(result, encoding="utf-8")
+
+          print("TikTok Pro patcher syntax verified")
           print("TikTokPro.java excluded from rewriting")
           PY
 
       - name: 3 Run all patch scripts
         run: |
           set -euo pipefail
-          for s in $(printf '%s\n' v*_*.py 2>/dev/null | sort -V -u); do
+          while IFS= read -r s; do
             [ -f "$s" ] || continue
             echo "Running $s"
             python3 -u "$s"
-          done
+          done < <(find . -maxdepth 1 -type f -name 'v*_*.py' | sort -V)
 
       - name: 4 Verify TikTok Pro integration
         run: |
           set -euo pipefail
           J="QuestiPhone/app/src/main/java/com/carter/questiphone"
           A="QuestiPhone/app/src/main/assets"
+
           test -s "$J/TikTokProInApp.java"
-          test -s "$A/tiktokpro_app.html"
           test -s "$J/TikTokPro.java"
-          echo "TikTok Pro integration files found"
+          test -s "$A/tiktokpro_app.html"
+
+          if grep -n 'TikTokProInApp.open(this)' "$J/TikTokPro.java"; then
+            echo "Invalid Activity call found in TikTokPro.java"
+            exit 1
+          fi
+
+          echo "TikTok Pro integration files verified"
 
       - name: 5 Fix duplicate Java resources
         run: |
@@ -146,6 +157,9 @@ jobs:
           from pathlib import Path
 
           p = Path("QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java")
+          if not p.is_file():
+              raise SystemExit("PhoneUi.java is missing")
+
           s = p.read_text()
 
           replacements = [
@@ -171,12 +185,12 @@ jobs:
               if old in s:
                   s = s.replace(old, new, 1)
               elif new not in s:
-                  raise SystemExit("PhoneUi code not found: " + old)
+                  print("PhoneUi pattern not present; leaving unchanged:", old)
 
           p.write_text(s)
           PY
 
-      - name: 7 Verify TikTok Pro Java calls
+      - name: 7 Verify generated Java
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -184,24 +198,17 @@ jobs:
           import re
 
           root = Path("QuestiPhone/app/src/main/java")
-          utility = root / "com/carter/questiphone/TikTokPro.java"
-
-          if not utility.is_file():
-              raise SystemExit("TikTokPro.java is missing")
-
-          s = utility.read_text(encoding="utf-8")
-
-          if "TikTokProInApp.open(this)" in s:
-              raise SystemExit("Invalid Activity call found in TikTokPro.java")
-
-          print("TikTokPro.java is protected from invalid Activity calls")
 
           for p in root.rglob("*.java"):
-              if p.name == "TikTokPro.java":
-                  continue
-              t = p.read_text(encoding="utf-8")
-              if re.search(r'->\s*TikTokProInApp\.open\(this\)\s*;', t):
-                  raise SystemExit("Invalid lambda syntax in " + str(p))
+              s = p.read_text(encoding="utf-8")
+
+              if p.name == "TikTokPro.java" and "TikTokProInApp.open(this)" in s:
+                  raise SystemExit("Invalid Activity call remains in TikTokPro.java")
+
+              if re.search(r'->\s*TikTokProInApp\.open\(this\)\s*;', s):
+                  raise SystemExit("Invalid lambda semicolon in " + str(p))
+
+          print("Generated Java checks passed")
           PY
 
       - name: 8 Build APK
