@@ -1,3 +1,4 @@
+
 name: apk
 
 on:
@@ -12,171 +13,80 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     env:
       TIKTOK_APK_URL: ${{ vars.TIKTOK_APK_URL || secrets.TIKTOK_APK_URL }}
       TIKTOK_CLONES: ${{ vars.TIKTOK_CLONES || secrets.TIKTOK_CLONES }}
       TIKTOK_PRO_PKG: ${{ vars.TIKTOK_PRO_PKG || secrets.TIKTOK_PRO_PKG }}
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-java@v4
+      - name: Setup Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
+      - name: Setup Android
+        uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-34 build-tools;34.0.0'
 
-      - uses: gradle/actions/setup-gradle@v3
-
-      - uses: actions/cache@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            tk_build
-          key: apk-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: apk-${{ runner.os }}-
+          gradle-version: '8.2'
 
-      - name: 1 restore base project
+      - name: 1 Restore original v4 project
         run: |
-          set -u
-          T=QuestiPhone/app/src/main/java/com/carter/questiphone/MainActivity.java
+          set -euo pipefail
 
-          base_ok() {
-            [ -f "$T" ] && return 0
-            [ -n "$(find QuestiPhone -name MainActivity.java -print -quit 2>/dev/null)" ] && return 0
-            [ -n "$(find QuestiPhone -name AndroidManifest.xml -print -quit 2>/dev/null)" ] && return 0
-            [ -f QuestiPhone/gradlew ] && return 0
-            return 1
-          }
+          curl -fL --retry 3 \
+            https://raw.githubusercontent.com/isaiahpancakes56-arch/Zay/08748f5/make_zip.py \
+            -o /tmp/v4_base.py
 
-          tree() {
-            echo "---- QuestiPhone: $(find QuestiPhone -type f 2>/dev/null | wc -l) files ----"
-            find QuestiPhone -maxdepth 5 2>/dev/null | head -n 60
-          }
+          python3 -u /tmp/v4_base.py
 
-          hoist() {
-            [ -d QuestiPhone ] || return 0
-            if [ -f QuestiPhone/gradlew ] || [ -f QuestiPhone/settings.gradle ] || [ -f QuestiPhone/settings.gradle.kts ]; then return 0; fi
-            local g p tmp
-            g="$(find QuestiPhone -maxdepth 4 -name gradlew -print -quit 2>/dev/null)"
-            [ -z "$g" ] && return 0
-            p="$(cd "$(dirname "$g")" && pwd)"
-            tmp="$(mktemp -d)"
-            cp -a "$p"/. "$tmp"/
-            rm -rf QuestiPhone && mkdir -p QuestiPhone
-            cp -a "$tmp"/. QuestiPhone/
-            rm -rf "$tmp"
-            echo "hoisted project from $p"
-          }
+          test -s QuestiPhone/app/src/main/java/com/carter/questiphone/MainActivity.java
+          test -s QuestiPhone/app/src/main/java/com/carter/questiphone/SafariActivity.java
+          test -s QuestiPhone/app/build.gradle
 
-          echo "== 0 repo + env"
-          ls -la
-          find . -path ./.git -prune -o -type f \( -name '*.py' -o -name '*.zip' -o -name '*.tar.gz' -o -name '*.tgz' -o -name '*.sh' \) -print | head -n 40
-          echo "TIKTOK_APK_URL=$([ -n "${TIKTOK_APK_URL:-}" ] && echo set || echo MISSING) TIKTOK_CLONES=${TIKTOK_CLONES:-unset} TIKTOK_PRO_PKG=${TIKTOK_PRO_PKG:-unset}"
+          echo "Original QuestiPhone base restored!"
 
-          if base_ok; then echo "base already in repo"; hoist; tree; exit 0; fi
-
-          echo "== 1 make_zip.py (loud)"
-          if [ -f make_zip.py ]; then python3 -u make_zip.py || echo "(make_zip.py exited non-zero)"; fi
-          hoist; tree
-          if base_ok; then echo "base made by make_zip.py"; exit 0; fi
-
-          echo "== 2 archives in repo"
-          tmp="$(mktemp -d)"
-          while IFS= read -r z; do
-            rm -rf "$tmp/x"; mkdir -p "$tmp/x"
-            case "$z" in
-              *.zip) unzip -qo "$z" -d "$tmp/x" 2>/dev/null || continue ;;
-              *) tar xzf "$z" -C "$tmp/x" 2>/dev/null || continue ;;
-            esac
-            f="$(find "$tmp/x" -name MainActivity.java | head -n1)"
-            [ -z "$f" ] && f="$(find "$tmp/x" -name AndroidManifest.xml | head -n1)"
-            [ -z "$f" ] && continue
-            r="$(dirname "$f")"
-            while [ "$r" != "$tmp/x" ] && [ "$r" != "/" ] && [ ! -d "$r/app" ]; do r="$(dirname "$r")"; done
-            mkdir -p QuestiPhone
-            cp -a "$r"/. QuestiPhone/
-            echo "restored from $z"
-            hoist
-            if base_ok; then tree; exit 0; fi
-          done < <(find . -path ./.git -prune -o -type f \( -iname '*.zip' -o -iname '*.tar.gz' -o -iname '*.tgz' \) -print)
-
-          echo "== 3 git history"
-          if [ "$(git rev-list --all --count -- "$T" 2>/dev/null || echo 0)" != "0" ]; then
-            git checkout "$(git rev-list -n1 --all -- "$T")" -- QuestiPhone 2>/dev/null || true
-          fi
-          hoist; if base_ok; then echo "restored from git history"; tree; exit 0; fi
-
-          echo "== 4 every other helper script (loud, version order)"
-          for s in $(printf '%s\n' *.py 2>/dev/null | sort -V); do
-            [ -f "$s" ] || continue
-            [ "$s" = "make_zip.py" ] && continue
-            echo "-- $s"
-            python3 -u "$s" || echo "(ignored: $s exited non-zero)"
-            hoist
-            if base_ok; then echo "base made by $s"; tree; exit 0; fi
-          done
-
-          echo "== 5 replay old workflows (loud)"
-          python3 -c 'import yaml' 2>/dev/null || pip install -q pyyaml || true
-          python3 - <<'PY' > "$tmp/replay.sh" || true
-          import glob, os, yaml
-          CHAIN = ("make_zip.py", "v6_qr.py", "v7_fix.py", "v8_codes.py", "v11_tiktokpro.py")
-          for f in sorted(glob.glob(".github/workflows/*.y*ml")):
-              if os.path.basename(f) in ("build.yml", "build.yaml"):
-                  continue
-              try:
-                  d = yaml.safe_load(open(f, encoding="utf-8")) or {}
-              except Exception as e:
-                  print("echo '# skip %s: %s'" % (f, str(e).replace("'", "")))
-                  continue
-              for job in (d.get("jobs") or {}).values():
-                  for st in (job.get("steps") or []):
-                      r = st.get("run") or ""
-                      if not r or any(c in r for c in CHAIN):
-                          continue
-                      if any(k in r for k in ("QuestiPhone", "MainActivity", "unzip", "curl", "wget", "gradlew")):
-                          print("echo '>>> replay from %s'" % f)
-                          print(r)
-          PY
-          echo "replay.sh lines: $(wc -l < "$tmp/replay.sh" 2>/dev/null || echo 0)"
-          if [ -s "$tmp/replay.sh" ]; then
-            head -n 80 "$tmp/replay.sh"
-            bash "$tmp/replay.sh" || echo "(replay failed - continuing)"
-          fi
-          hoist; if base_ok; then echo "base restored by replay"; tree; exit 0; fi
-
-          echo "::error::QuestiPhone base is still missing - diagnostics below"
-          tree
-          echo "---- make_zip.py head ----"
-          head -n 40 make_zip.py
-          echo "---- repo files ----"
-          find . -path ./.git -prune -o -type f -print | head -n 120
-          exit 1
-
-      - name: 2 patch scripts
+      - name: 2 Apply all patches
         run: |
-          set -e
-          for s in $(printf '%s\n' make_zip.py v*_*.py 2>/dev/null | sort -V -u); do
-            [ -f "$s" ] || continue
-            echo "== $s"
+          set -euo pipefail
+
+          for s in \
+            make_zip.py \
+            v6_qr.py \
+            v7_fix.py \
+            v8_codes.py \
+            v9_tiktokpro.py
+          do
+            test -f "$s" || {
+              echo "::error::Missing $s"
+              exit 1
+            }
+
+            echo "Running $s"
             python3 -u "$s"
           done
 
-      - name: 3 build apk
+      - name: 3 Build APK
         run: |
+          set -euo pipefail
           cd QuestiPhone
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          gradle assembleDebug --no-daemon
 
-      - uses: actions/upload-artifact@v4
+      - name: 4 Upload APK
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           name: questiphone-debug
           path: QuestiPhone/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: warn
+          if-no-files-found: error
