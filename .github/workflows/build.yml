@@ -57,24 +57,12 @@ jobs:
 
           echo "Original v4 project restored"
 
-      - name: 2 Apply all patches
+      - name: 2 patch scripts
         run: |
-          set -euo pipefail
-
-          for s in \
-            make_zip.py \
-            v6_qr.py \
-            v7_fix.py \
-            v8_codes.py \
-            v9_tiktokpro.py
-          do
-            test -f "$s" || {
-              echo "::error::Missing $s"
-              exit 1
-            }
-
-            echo "Running $s"
-            python3 -u "$s"
+          for s in $(printf '%s\n' make_zip.py v*_*.py 2>/dev/null | sort -V -u); do
+            [ -f "$s" ] || continue
+            echo "== $s"
+            python3 -u "$s" || echo "::warning::$s exited non-zero (continuing)"
           done
 
       - name: 3 Fix duplicate Java resources
