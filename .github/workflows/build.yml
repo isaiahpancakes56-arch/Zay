@@ -1,4 +1,3 @@
-
 name: apk
 
 on:
@@ -13,6 +12,11 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+
+    env:
+      TIKTOK_APK_URL: ${{ vars.TIKTOK_APK_URL || secrets.TIKTOK_APK_URL }}
+      TIKTOK_CLONES: ${{ vars.TIKTOK_CLONES || secrets.TIKTOK_CLONES }}
+      TIKTOK_PRO_PKG: ${{ vars.TIKTOK_PRO_PKG || secrets.TIKTOK_PRO_PKG }}
 
     steps:
       - name: Checkout
@@ -39,20 +43,25 @@ jobs:
       - name: 1 Restore original project
         run: |
           set -euo pipefail
+
           curl -fL --retry 3 \
             https://raw.githubusercontent.com/isaiahpancakes56-arch/Zay/08748f5/make_zip.py \
             -o /tmp/v4_base.py
+
           python3 -u /tmp/v4_base.py
+
           test -s QuestiPhone/app/src/main/java/com/carter/questiphone/MainActivity.java
           test -s QuestiPhone/app/build.gradle
 
       - name: 2 Fix TikTok Pro patcher
         run: |
           set -euo pipefail
+
           python3 - <<'PY'
           from pathlib import Path
 
           p = Path("v12_tiktok_inapp.py")
+
           if not p.is_file():
               raise SystemExit("v12_tiktok_inapp.py is missing")
 
@@ -63,12 +72,14 @@ jobs:
           for line in lines:
               if 'res.append("TikTokProInApp.open(this); /* v12 in-app */")' in line:
                   indent = line[:len(line) - len(line.lstrip())]
+
                   output.extend([
                       indent + 'res.append("TikTokProInApp.open(this)")',
                       indent + 'if semi:',
                       indent + '    res.append(";")',
                       indent + 'res.append(" /* v12 in-app */")'
                   ])
+
                   fixed = True
                   continue
 
@@ -81,94 +92,78 @@ jobs:
               output.append(line)
 
           result = "\n".join(output) + "\n"
+
           compile(result, str(p), "exec")
 
           if not fixed and 'res.append("TikTokProInApp.open(this)")' not in result:
               raise SystemExit("Could not locate TikTok Pro rewrite code")
 
+          if '"TikTokPro.java"' not in result:
+              raise SystemExit("TikTokPro.java exclusion missing")
+
           p.write_text(result, encoding="utf-8")
-          print("TikTok Pro patcher checked")
+
+          print("TikTok Pro patcher fixed")
+          print("TikTokPro.java protected")
           PY
 
-      - name: 3 Fix QR patch compatibility
+      - name: 3 Apply Cloud foundation and run feature patches
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          from pathlib import Path
 
-          p = Path("v6_qr.py")
-          if not p.is_file():
-              raise SystemExit("v6_qr.py is missing")
+          # Apply v5 Cloud foundation FIRST.
+          python3 -u make_zip.py
 
-          s = p.read_text(encoding="utf-8")
+          test -s QuestiPhone/app/src/main/java/com/carter/questiphone/FarmActivity.java
 
-          old = '''    if old not in s:
-          raise SystemExit("v6: anchor not found in " + rel + ": " + old[:60].replace("\\n", " "))
-          open(p, "w", encoding="utf-8", newline="\\n").write(s.replace(old, new, 1))'''
+          grep -q 'home.add(e("Phone Cloud"' \
+            QuestiPhone/app/src/main/java/com/carter/questiphone/MainActivity.java
 
-          new = '''    if old not in s:
-          if rel.endswith("MainActivity.java") and "Phone Cloud" in old:
-              lines = s.splitlines(keepends=True)
-              for index, line in enumerate(lines):
-                  if 'home.add(e("Phone Cloud"' in line:
-                      if 'home.add(e("QR Scan"' not in s:
-                          additions = new.splitlines()
-                          lines[index + 1:index + 1] = [
-                              item + "\\n" for item in additions[1:]
-                          ]
-                      s = "".join(lines)
-                      print("v6: QR home shortcut added using compatible anchor")
-                      break
-              else:
-                  print("v6: optional home QR shortcut skipped; TikTok Pro scanner remains enabled")
-          else:
-              raise SystemExit("v6: anchor not found in " + rel + ": " + old[:60].replace("\\n", " "))
-          open(p, "w", encoding="utf-8", newline="\\n").write(s)
-          return
-          open(p, "w", encoding="utf-8", newline="\\n").write(s.replace(old, new, 1))'''
+          echo "Cloud foundation verified"
 
-          if old not in s:
-              raise SystemExit("Could not locate v6 patch function")
-
-          s = s.replace(old, new, 1)
-          compile(s, str(p), "exec")
-          p.write_text(s, encoding="utf-8")
-          print("v6 QR compatibility patch installed")
-          PY
-
-      - name: 4 Run all patch scripts
-        run: |
-          set -euo pipefail
+          # Now run v6 QR, v7, v8, v9 and v12 in version order.
           while IFS= read -r s; do
             [ -f "$s" ] || continue
+
             echo "Running $s"
             python3 -u "$s"
+
           done < <(find . -maxdepth 1 -type f -name 'v*_*.py' | sort -V)
 
-      - name: 5 Verify TikTok Pro integration
+      - name: 4 Verify TikTok Pro and QR integration
         run: |
           set -euo pipefail
+
           J="QuestiPhone/app/src/main/java/com/carter/questiphone"
           A="QuestiPhone/app/src/main/assets"
 
-          test -s "$J/TikTokProInApp.java"
           test -s "$J/TikTokPro.java"
+          test -s "$J/TikTokProInApp.java"
+          test -s "$J/TikTokProActivity.java"
+          test -s "$J/QrScanActivity.java"
           test -s "$A/tiktokpro_app.html"
 
-          echo "TikTok Pro integration files verified"
+          if grep -n 'TikTokProInApp.open(this)' "$J/TikTokPro.java"; then
+            echo "Invalid Activity call found in TikTokPro.java"
+            exit 1
+          fi
 
-      - name: 6 Fix duplicate Java resources
+          echo "TikTok Pro and QR integration verified"
+
+      - name: 5 Fix duplicate Java resources
         run: |
           set -euo pipefail
+
           python3 - <<'PY'
           from pathlib import Path
 
           p = Path("QuestiPhone/app/build.gradle")
           s = p.read_text()
+
           marker = "questiphone-duplicate-metadata-fix"
 
           if marker not in s:
-              s += """
+              s = s.rstrip() + """
 
           // questiphone-duplicate-metadata-fix
           android {
@@ -182,30 +177,41 @@ jobs:
               }
           }
           """
+
               p.write_text(s)
           PY
 
-      - name: 7 Fix PhoneUi variable collisions
+      - name: 6 Fix PhoneUi variable collisions
         run: |
           set -euo pipefail
+
           python3 - <<'PY'
           from pathlib import Path
 
           p = Path("QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java")
+
           if not p.is_file():
               raise SystemExit("PhoneUi.java is missing")
 
           s = p.read_text()
 
           replacements = [
-              ("float x = 12 + c * 20, y = 14 + r * 19;",
-               "float gx = 12 + c * 20, gy = 14 + r * 19;"),
-              ("rr(cv, r == 0 ? gd : g, x, y, x + 15, y + 14, 4);",
-               "rr(cv, r == 0 ? gd : g, gx, gy, gx + 15, gy + 14, 4);"),
-              ("float x = 15 + (i % 3) * 24, y = 15 + (i / 3) * 24;",
-               "float gx = 15 + (i % 3) * 24, gy = 15 + (i / 3) * 24;"),
-              ("rr(cv, fill(cs[i]), x, y, x + 20, y + 20, 6);",
-               "rr(cv, fill(cs[i]), gx, gy, gx + 20, gy + 20, 6);")
+              (
+                  "float x = 12 + c * 20, y = 14 + r * 19;",
+                  "float gx = 12 + c * 20, gy = 14 + r * 19;"
+              ),
+              (
+                  "rr(cv, r == 0 ? gd : g, x, y, x + 15, y + 14, 4);",
+                  "rr(cv, r == 0 ? gd : g, gx, gy, gx + 15, gy + 14, 4);"
+              ),
+              (
+                  "float x = 15 + (i % 3) * 24, y = 15 + (i / 3) * 24;",
+                  "float gx = 15 + (i % 3) * 24, gy = 15 + (i / 3) * 24;"
+              ),
+              (
+                  "rr(cv, fill(cs[i]), x, y, x + 20, y + 20, 6);",
+                  "rr(cv, fill(cs[i]), gx, gy, gx + 20, gy + 20, 6);"
+              )
           ]
 
           for old, new in replacements:
@@ -217,9 +223,10 @@ jobs:
           p.write_text(s)
           PY
 
-      - name: 8 Verify generated Java
+      - name: 7 Verify generated Java
         run: |
           set -euo pipefail
+
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -229,23 +236,36 @@ jobs:
           for p in root.rglob("*.java"):
               s = p.read_text(encoding="utf-8")
 
-              if p.name == "TikTokPro.java" and "TikTokProInApp.open(this)" in s:
-                  raise SystemExit("Invalid Activity call in TikTokPro.java")
+              if p.name == "TikTokPro.java":
+                  if "TikTokProInApp.open(this)" in s:
+                      raise SystemExit("Invalid Activity call in TikTokPro.java")
 
-              if re.search(r'->\s*TikTokProInApp\.open\(this\)\s*;', s):
+              if re.search(
+                  r'->\s*TikTokProInApp\.open\(this\)\s*;',
+                  s
+              ):
                   raise SystemExit("Invalid lambda syntax in " + str(p))
+
+              if re.search(
+                  r'TikTokProInApp\.open\(this\)\s*/\*\s*v12 in-app\s*\*/\s*lastLaunchAt\s*=',
+                  s
+              ):
+                  raise SystemExit("Missing launch semicolon in " + str(p))
 
           print("Generated Java checks passed")
           PY
 
-      - name: 9 Build APK
+      - name: 8 Build APK
         run: |
           set -euo pipefail
+
           cd QuestiPhone
+
           gradle assembleDebug --no-daemon
+
           test -s app/build/outputs/apk/debug/app-debug.apk
 
-      - name: 10 Upload APK
+      - name: 9 Upload APK
         uses: actions/upload-artifact@v4
         if: success()
         with:
