@@ -272,3 +272,432 @@ jobs:
           name: questiphone-debug
           path: QuestiPhone/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+         name: apk
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    env:
+      TIKTOK_APK_URL: ${{ vars.TIKTOK_APK_URL || secrets.TIKTOK_APK_URL }}
+      TIKTOK_CLONES: ${{ vars.TIKTOK_CLONES || secrets.TIKTOK_CLONES }}
+      TIKTOK_PRO_PKG: ${{ vars.TIKTOK_PRO_PKG || secrets.TIKTOK_PRO_PKG }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-34 build-tools;34.0.0'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.2'
+
+      - name: 0 Diagnose repo
+        run: |
+          set -u
+          echo "branch=${GITHUB_REF_NAME:-?}"
+          echo "-- patchers --"; ls -1 *.py 2>/dev/null || true
+          echo "-- apks in repo --"; find . -maxdepth 2 -iname '*.apk' 2>/dev/null | head -n 20 || true
+          echo "TIKTOK_APK_URL=$([ -n "${TIKTOK_APK_URL:-}" ] && echo set || echo MISSING)"
+          echo "TIKTOK_CLONES=${TIKTOK_CLONES:-unset}"
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          for t in java keytool zipalign apksigner aapt aapt2; do
+            printf '%s -> %s\n' "$t" "$(command -v "$t" 2>/dev/null || echo none)"
+          done
+          ls "${ANDROID_HOME:-/nonexistent}/build-tools" 2>/dev/null || true
+
+      - name: 1 Restore original project
+        run: |
+          set -u
+          T=QuestiPhone/app/src/main/java/com/carter/questiphone/MainActivity.java
+          ok() { [ -s "$T" ] && [ -s QuestiPhone/app/build.gradle ]; }
+
+          echo "== repo make_zip.py"
+          if [ -f make_zip.py ]; then
+            python3 -u make_zip.py || echo "::warning::repo make_zip.py exited non-zero (continuing)"
+          fi
+          if ok; then echo "base restored by repo make_zip.py"; exit 0; fi
+
+          echo "== pinned make_zip.py (Zay@08748f5)"
+          if curl -fsSL --retry 3 --retry-delay 2 \
+              https://raw.githubusercontent.com/isaiahpancakes56-arch/Zay/08748f5/make_zip.py \
+              -o /tmp/v4_base.py; then
+            cp -f /tmp/v4_base.py make_zip.py
+            python3 -u make_zip.py || echo "::warning::pinned make_zip.py exited non-zero (continuing)"
+          else
+            echo "::warning::could not download pinned make_zip.py"
+          fi
+          if ok; then echo "base restored by pinned make_zip.py"; exit 0; fi
+
+          echo "== git history fallback"
+          REV="$(git rev-list -n1 --all -- "$T" 2>/dev/null || true)"
+          if [ -n "$REV" ]; then git checkout "$REV" -- QuestiPhone 2>/dev/null || true; fi
+          if ok; then echo "base restored from git history"; exit 0; fi
+
+          echo "::error::QuestiPhone base project still missing"
+          find . -maxdepth 3 -type f | head -n 60
+          exit 1
+
+      - name: 2 Fix v12 patcher (semicolon + protect TikTokPro.java)
+        run: |
+          set -u
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("v12_tiktok_inapp.py")
+          if not p.is_file():
+              print("v12_tiktok_inapp.py not in repo - skipped")
+              raise SystemExit(0)
+
+          lines = p.read_text(encoding="utf-8").splitlines()
+          output = []
+          fixed = False
+
+          for line in lines:
+              if 'res.append("TikTokProInApp.open(this); /* v12 in-app */")' in line:
+                  indent = line[:len(line) - len(line.lstrip())]
+                  output.extend([
+                      indent + 'res.append("TikTokProInApp.open(this)")',
+                      indent + 'if semi:',
+                      indent + '    res.append(";")',
+                      indent + 'res.append(" /* v12 in-app */")'
+                  ])
+                  fixed = True
+                  continue
+
+              if 'or f == "TikTokProInApp.java"' in line:
+                  line = line.replace(
+                      'or f == "TikTokProInApp.java"',
+                      'or f in ("TikTokProInApp.java", "TikTokPro.java")'
+                  )
+
+              output.append(line)
+
+          result = "\n".join(output) + "\n"
+          compile(result, str(p), "exec")
+          p.write_text(result, encoding="utf-8")
+          print("v12 patched: semicolon_fix=%s protect_TikTokPro=%s" % (fixed, '"TikTokPro.java"' in result))
+          PY
+
+      - name: 3 Cloud foundation + patches v6 through v12
+        run: |
+          set -u
+          python3 -u make_zip.py || echo "::warning::make_zip.py exited non-zero (continuing)"
+
+          J=QuestiPhone/app/src/main/java/com/carter/questiphone
+          if [ -s "$J/FarmActivity.java" ]; then echo "foundation: FarmActivity.java ok"; else echo "::warning::FarmActivity.java missing"; fi
+          if grep -q 'home.add(e("Phone Cloud"' "$J/MainActivity.java" 2>/dev/null; then
+            echo "foundation: Phone Cloud entry ok"
+          else
+            echo "::warning::Phone Cloud entry not found in MainActivity.java"
+          fi
+
+          for s in $(find . -maxdepth 1 -type f -name 'v*_*.py' | sort -V); do
+            case "$s" in
+              *v13_*|*v14_*|*v15_*) echo "defer $s to step 5"; continue ;;
+            esac
+            echo "== $s"
+            python3 -u "$s" || echo "::warning::$s exited non-zero (continuing)"
+          done
+
+      - name: 4 Verify v12 + QR, back up the in-app page
+        run: |
+          set -u
+          J=QuestiPhone/app/src/main/java/com/carter/questiphone
+          A=QuestiPhone/app/src/main/assets
+          for f in TikTokPro.java TikTokProInApp.java QrScanActivity.java; do
+            if [ -s "$J/$f" ]; then echo "ok   $f"; else echo "::warning::missing $f"; fi
+          done
+          if [ -s "$A/tiktokpro_app.html" ]; then
+            cp "$A/tiktokpro_app.html" /tmp/tkpro_v12_app.html
+            echo "ok   tiktokpro_app.html ($(wc -c < "$A/tiktokpro_app.html") bytes) backed up"
+          else
+            echo "::warning::tiktokpro_app.html missing after v12"
+          fi
+          if [ -f "$J/TikTokPro.java" ] && grep -q 'TikTokProInApp.open(this)' "$J/TikTokPro.java"; then
+            echo "::warning::TikTokPro.java called open(this) but is not an Activity - rewriting to open(null)"
+            sed -i 's/TikTokProInApp\.open(this)/TikTokProInApp.open(null)/g' "$J/TikTokPro.java"
+          fi
+
+      - name: 5 Real clones (v13) + Quest 2 check (v14) + kill-fake (v15)
+        run: |
+          set -u
+          A=QuestiPhone/app/src/main/assets
+          for s in v13_real_tiktok.py v14_quest_check.py; do
+            if [ -f "$s" ]; then
+              echo "== $s"
+              python3 -u "$s" || echo "::warning::$s exited non-zero (continuing)"
+            else
+              echo "::warning::$s not in repo - skipped"
+            fi
+          done
+
+          [ -s /tmp/tkpro_v12_app.html ] && cp /tmp/tkpro_v12_app.html "$A/tiktokpro_app.html" || true
+
+          if [ -f v15_kill_fake.py ]; then
+            echo "== v15_kill_fake.py"
+            python3 -u v15_kill_fake.py || echo "::warning::v15 exited non-zero (no real clone?) - v12 in-app stays as fallback"
+          else
+            echo "::warning::v15_kill_fake.py not in repo - skipped"
+          fi
+
+          if [ -s /tmp/tkpro_v12_app.html ] && [ ! -s "$A/tiktokpro_app.html" ]; then
+            cp /tmp/tkpro_v12_app.html "$A/tiktokpro_app.html"
+            echo "restored tiktokpro_app.html (v12 fallback)"
+          fi
+
+          CL=$(find . -path '*tkpro/clones/clones.json' -print -quit 2>/dev/null || true)
+          if [ -n "$CL" ]; then echo "clones.json -> $CL"; cat "$CL"; else echo "clones.json -> none (v12 in-app is the active path)"; fi
+
+      - name: 6 Wire both codes (real clone first, v12 in-app fallback)
+        run: |
+          set -u
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          A = Path("QuestiPhone/app/src/main/assets")
+          JS = r'''(function(){
+           if(window.__tkBoth16) return; window.__tkBoth16=1;
+           function inApp(){
+            try{ if(typeof window.tkproOpen === 'function'){ window.tkproOpen(true); return; } }catch(e){}
+            try{
+             var old=document.getElementById('tkpro-inapp');
+             if(old && old.parentNode){ old.parentNode.removeChild(old); return; }
+            }catch(e){}
+            try{
+             var d=document.createElement('div');
+             d.id='tkpro-inapp';
+             d.style.cssText='position:fixed;inset:0;z-index:2147483000;background:#000';
+             var f=document.createElement('iframe');
+             f.src='tiktokpro_app.html?auto=1';
+             f.style.cssText='width:100%;height:100%;border:0;background:#000';
+             d.appendChild(f);
+             (document.body||document.documentElement).appendChild(d);
+             window.addEventListener('message',function(ev){ if(ev && ev.data==='tkpro-close' && d.parentNode) d.parentNode.removeChild(d); });
+            }catch(e){}
+           }
+           window.tkproInApp = inApp;
+           var prev = (typeof window.__tkReal === 'function') ? window.__tkReal : null;
+           try{
+            Object.defineProperty(window, '__tkReal', {
+             configurable: true,
+             get: function(){
+              return function(res){
+               var r = res;
+               try{ if(typeof r === 'string') r = JSON.parse(r); }catch(e){}
+               if(r && r.ok === false){ try{ inApp(); }catch(e){} }
+               if(typeof prev === 'function') return prev(res);
+              };
+             },
+             set: function(v){ if(typeof v === 'function') prev = v; }
+            });
+           }catch(e){}
+           function hasBridge(){
+            try{ if(window.TkReal) return true; }catch(e){}
+            try{ if(window.AndroidHost && window.AndroidHost.tkGenerate) return true; }catch(e){}
+            return false;
+           }
+           var lastDown = 0;
+           function onDown(ev){
+            try{
+             var t = ev && ev.target; if(!t || !t.closest) return;
+             if(t.closest('#tkreal-card,#tkreal-iphone,#tkreal-fab,#tk15-toast,#tkpro-inapp')) return;
+             var n = t, d = 0, hit = false;
+             while(n && n !== document.body && d++ < 8){
+              var a = (n.getAttribute && (n.getAttribute('aria-label')||n.getAttribute('data-app')||n.getAttribute('data-id')||n.getAttribute('title')||n.getAttribute('data-action'))) || '';
+              var txt = ((n.innerText||n.textContent||'').slice(0,120));
+              var lab = a + ' ' + txt + ' ' + (n.id||'') + ' ' + (n.className && n.className.toString ? n.className.toString() : '');
+              if(/(tiktok|tkpro|trill|zhiliaoapp|pro)/i.test(lab) && /(generate|new user|launch|open|start|create|sign ?up)/i.test(lab)){ hit = true; break; }
+              if(/generate/i.test(lab) && /(phone|account|instance|user)/i.test(lab)){ hit = true; break; }
+              n = n.parentElement;
+             }
+             if(!hit) return;
+             var now = Date.now(); if(now - lastDown < 400) return; lastDown = now;
+             if(hasBridge()) return;
+             setTimeout(function(){ if(!hasBridge()) inApp(); }, 900);
+            }catch(e){}
+           }
+           document.addEventListener('pointerdown', onDown, true);
+           document.addEventListener('touchstart', onDown, true);
+          })();'''
+
+          page = A / "tiktokpro_app.html"
+          if (not page.is_file()) or page.stat().st_size == 0:
+              bak = Path("/tmp/tkpro_v12_app.html")
+              if bak.is_file() and bak.stat().st_size > 0:
+                  A.mkdir(parents=True, exist_ok=True)
+                  page.write_bytes(bak.read_bytes())
+                  print("restored tiktokpro_app.html from backup")
+
+          snip = '<script id="tkv16-both">' + chr(10) + JS + chr(10) + '</script>' + chr(10)
+          n = 0
+          for p in sorted(A.rglob("*.html")):
+              if p.name == "tiktokpro_app.html":
+                  continue
+              t = p.read_text(encoding="utf-8", errors="ignore")
+              if "tkv16-both" in t:
+                  continue
+              if re.search(r"</body\s*>", t, re.I):
+                  t = re.sub(r"(</body\s*>)", lambda m: snip + m.group(1), t, count=1, flags=re.I)
+              else:
+                  t = t + chr(10) + snip
+              p.write_text(t, encoding="utf-8")
+              n += 1
+              print("both-hook ->", p)
+          print("both-hook pages=%d v12_page_present=%s" % (n, page.is_file()))
+          PY
+
+      - name: 7 Fix duplicate resources + PhoneUi collisions
+        run: |
+          set -u
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("QuestiPhone/app/build.gradle")
+          if p.is_file():
+              s = p.read_text()
+              marker = "questiphone-duplicate-metadata-fix"
+              if marker not in s:
+                  s = s.rstrip() + chr(10) + chr(10) + """// questiphone-duplicate-metadata-fix
+          android {
+              packaging {
+                  resources {
+                      excludes += [
+                          'META-INF/LICENSE.md',
+                          'META-INF/NOTICE.md'
+                      ]
+                  }
+              }
+          }
+          """
+                  p.write_text(s)
+                  print("build.gradle: packaging excludes added")
+              else:
+                  print("build.gradle: already patched")
+          else:
+              print("::warning::QuestiPhone/app/build.gradle missing")
+
+          q = Path("QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java")
+          if not q.is_file():
+              print("PhoneUi.java missing - skipped")
+              raise SystemExit(0)
+
+          s = q.read_text()
+          replacements = [
+              ("float x = 12 + c * 20, y = 14 + r * 19;", "float gx = 12 + c * 20, gy = 14 + r * 19;"),
+              ("rr(cv, r == 0 ? gd : g, x, y, x + 15, y + 14, 4);", "rr(cv, r == 0 ? gd : g, gx, gy, gx + 15, gy + 14, 4);"),
+              ("float x = 15 + (i % 3) * 24, y = 15 + (i / 3) * 24;", "float gx = 15 + (i % 3) * 24, gy = 15 + (i / 3) * 24;"),
+              ("rr(cv, fill(cs[i]), x, y, x + 20, y + 20, 6);", "rr(cv, fill(cs[i]), gx, gy, gx + 20, gy + 20, 6);")
+          ]
+          hits = 0
+          for old, new in replacements:
+              if old in s:
+                  s = s.replace(old, new, 1)
+                  hits += 1
+              elif new in s:
+                  hits += 1
+          q.write_text(s)
+          print("PhoneUi.java: %d/4 patterns applied" % hits)
+          PY
+
+      - name: 8 Verify generated Java
+        run: |
+          set -u
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          root = Path("QuestiPhone/app/src/main/java")
+          bad = 0
+          files = 0
+          if not root.is_dir():
+              print("::warning::java source dir missing")
+              raise SystemExit(0)
+
+          for p in root.rglob("*.java"):
+              files += 1
+              s = p.read_text(encoding="utf-8", errors="ignore")
+              if p.name == "TikTokPro.java" and "TikTokProInApp.open(this)" in s:
+                  print("::warning::TikTokPro.java still calls open(this)")
+                  bad += 1
+              if re.search(r"->\s*TikTokProInApp\.open\(this\)\s*;", s):
+                  print("::warning::bad lambda call in", p)
+                  bad += 1
+              if re.search(r"TikTokProInApp\.open\(this\)\s*/\*\s*v12 in-app\s*\*/\s*lastLaunchAt\s*=", s):
+                  print("::warning::missing semicolon in", p)
+                  bad += 1
+
+          print("java scanned=%d warnings=%d" % (files, bad))
+          PY
+
+      - name: 9 Build APK
+        run: |
+          set -u
+          cd QuestiPhone
+          chmod +x gradlew 2>/dev/null || true
+          if [ -x ./gradlew ]; then
+            ./gradlew assembleDebug --no-daemon --stacktrace || gradle assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$APK"
+          ls -la app/build/outputs/apk/debug/
+          unzip -l "$APK" | grep -E 'assets/(tiktokpro_app.html|tkpro/clones)' || echo "::warning::no TikTok assets inside the apk"
+
+      - name: 10 Summary
+        if: always()
+        run: |
+          set -u
+          A=QuestiPhone/app/src/main/assets
+          CL=$(find . -path '*tkpro/clones/clones.json' -print -quit 2>/dev/null || true)
+          if [ -n "$CL" ]; then
+            python3 - "$CL" <<'PY'
+          import json, sys
+          a = json.load(open(sys.argv[1]))
+          print("REAL clones:", [(x.get("pkg"), x.get("apk")) for x in a])
+          PY
+          else
+            echo "REAL clones: none"
+          fi
+          if [ -s "$A/tiktokpro_app.html" ]; then
+            echo "v12 in-app page: present ($(wc -c < "$A/tiktokpro_app.html") bytes)"
+          else
+            echo "v12 in-app page: MISSING"
+          fi
+
+      - name: 11 Upload APK
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: questiphone-debug
+          path: QuestiPhone/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error 
+          
+          
+          
+          
+          
