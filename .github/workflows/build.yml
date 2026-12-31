@@ -1,54 +1,88 @@
+
 name: Build APK
 on:
   workflow_dispatch:
   push:
     branches: [ main, master ]
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+
       - name: Generate Android project
         run: |
-          # 1) the v4 base generator, pulled from this repo's own history (before make_zip.py was overwritten with the v5 patch)
           curl -fsSL https://raw.githubusercontent.com/isaiahpancakes56-arch/Zay/08748f5/make_zip.py -o v4_base.py
+
           python3 v4_base.py
-          # 2) v5 patch (current make_zip.py), then v6, v7, v8
           python3 make_zip.py
           python3 v6_qr.py
           python3 v7_fix.py
           python3 v8_codes.py
-          # 3) PhoneUi.glyph(Canvas cv, int type, float x, float y, float s) already has x/y -> rename the shadowed x/y in CALC + FOLDER
+
           F=QuestiPhone/app/src/main/java/com/carter/questiphone/PhoneUi.java
+
           sed -i '/float x = 12 /,/gd : g/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
+
           sed -i '/float x = 15 /,/cs\[i\]/ { s/\bx\b/gx/g; s/\by\b/gy/g; }' "$F"
+
           grep -c gx "$F"
-          echo "--- top level after generation ---"
+
+          echo "--- Generated project ---"
           ls -la
+
+      - name: Fix duplicate Java resources
+        run: |
+          F=QuestiPhone/app/build.gradle
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("QuestiPhone/app/build.gradle")
+          s = p.read_text()
+
+          if "META-INF/LICENSE.md" not in s:
+              s = s.replace(
+                  "android {",
+                  """android {
+              packaging {
+                  resources {
+                      excludes += ['META-INF/LICENSE.md']
+                  }
+              }
+          """,
+                  1
+              )
+              p.write_text(s)
+
+          print("Duplicate license exclusion configured.")
+          PY
+
       - name: Build debug APK
         run: |
-          G="$(find . -name settings.gradle -o -name settings.gradle.kts | head -n1 | sed 's|^\./||')"
-          echo "gradle root: $G"
-          if [ -z "$G" ]; then
-            echo "::error::Generators did not produce a Gradle project."
-            ls -R . | head -n 100
-            exit 1
-          fi
-          cd "$(dirname "$G")"
+          cd QuestiPhone
+
           if [ -f gradlew ]; then
             chmod +x gradlew
-            ./gradlew assembleDebug --no-daemon
+            ./gradlew clean assembleDebug --no-daemon
           else
-            gradle assembleDebug --no-daemon
+            gradle clean assembleDebug --no-daemon
           fi
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
           name: questiphone-debug
-          path: "**/build/outputs/apk/debug/*.apk"
+          path: QuestiPhone/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
