@@ -55,7 +55,7 @@ jobs:
           test -s QuestiPhone/app/src/main/java/com/carter/questiphone/SafariActivity.java
           test -s QuestiPhone/app/build.gradle
 
-          echo "Original QuestiPhone base restored!"
+          echo "Original QuestiPhone base restored"
 
       - name: 2 Apply all patches
         run: |
@@ -77,15 +77,48 @@ jobs:
             python3 -u "$s"
           done
 
-      - name: 3 Build APK
+      - name: 3 Fix duplicate Java resources
         run: |
           set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("QuestiPhone/app/build.gradle")
+          s = p.read_text()
+
+          if "META-INF/LICENSE.md" not in s:
+              pos = s.rfind("\n}")
+              if pos == -1:
+                  raise SystemExit("Could not locate android block")
+
+              s = s[:pos] + """
+              packagingOptions {
+                  resources {
+                      excludes += ['META-INF/LICENSE.md']
+                  }
+              }
+          """ + s[pos:]
+
+              p.write_text(s)
+
+          print("Duplicate license resource exclusion added")
+          PY
+
+      - name: 4 Build APK
+        run: |
+          set -euo pipefail
+
           cd QuestiPhone
           gradle assembleDebug --no-daemon
 
-      - name: 4 Upload APK
+          test -s app/build/outputs/apk/debug/app-debug.apk
+
+          echo "APK successfully built"
+
+      - name: 5 Upload APK
         uses: actions/upload-artifact@v4
-        if: always()
+        if: success()
         with:
           name: questiphone-debug
           path: QuestiPhone/app/build/outputs/apk/debug/*.apk
