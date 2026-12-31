@@ -85,7 +85,7 @@ def read_package(apk):
 
 # ---------- 1. find base APK ----------
 base = None
-if Path("tiktokpro").is_dir():
+
     for c in [Path("tiktokpro/base.apk")] + sorted(Path("tiktokpro").glob("*.apk")):
         if c.exists(): base = c; break
 if base is None and APK_URL:
