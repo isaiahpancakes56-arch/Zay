@@ -1,82 +1,4 @@
 
-name: apk
-
-on:
-  push:
-    branches: [ main, master ]
-  workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    env:
-      TIKTOK_APK_URL: ${{ vars.TIKTOK_APK_URL || secrets.TIKTOK_APK_URL }}
-      TIKTOK_CLONES: ${{ vars.TIKTOK_CLONES || secrets.TIKTOK_CLONES }}
-      TIKTOK_PRO_PKG: ${{ vars.TIKTOK_PRO_PKG || secrets.TIKTOK_PRO_PKG }}
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Setup Android
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'platforms;android-34 build-tools;34.0.0'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.2'
-
-      - name: 1 Restore original v4 project
-        run: |
-          set -euo pipefail
-
-          curl -fL --retry 3 \
-            https://raw.githubusercontent.com/isaiahpancakes56-arch/Zay/08748f5/make_zip.py \
-            -o /tmp/v4_base.py
-
-          python3 -u /tmp/v4_base.py
-
-          test -s QuestiPhone/app/src/main/java/com/carter/questiphone/MainActivity.java
-          test -s QuestiPhone/app/src/main/java/com/carter/questiphone/SafariActivity.java
-          test -s QuestiPhone/app/build.gradle
-
-          echo "Original QuestiPhone base restored"
-
-      - name: 2 Apply all patches
-        run: |
-          set -euo pipefail
-
-          for s in \
-            make_zip.py \
-            v6_qr.py \
-            v7_fix.py \
-            v8_codes.py \
-            v9_tiktokpro.py
-          do
-            test -f "$s" || {
-              echo "::error::Missing $s"
-              exit 1
-            }
-
-            echo "Running $s"
-            python3 -u "$s"
-          done
-
       - name: 3 Fix duplicate Java resources
         run: |
           set -euo pipefail
@@ -87,34 +9,40 @@ jobs:
           p = Path("QuestiPhone/app/build.gradle")
           s = p.read_text()
 
-          marker = "excludes += ['META-INF/LICENSE.md']"
+          # Remove any previous duplicate-resource configuration
+          import re
+          s = re.sub(
+              r'\n?android\s*\{\s*packaging\s*\{\s*resources\s*\{.*?\}\s*\}\s*\}',
+              '',
+              s,
+              flags=re.DOTALL
+          )
 
-          if marker not in s:
-              s = s.rstrip() + """
+          # Add both exclusions inside the Android configuration
+          s = s.rstrip() + """
 
           android {
               packaging {
                   resources {
-                      excludes += ['META-INF/LICENSE.md']
+                      excludes += [
+                          'META-INF/LICENSE.md',
+                          'META-INF/NOTICE.md'
+                      ]
                   }
               }
           }
           """
-              p.write_text(s)
 
-          print("Duplicate license resource exclusion configured")
+          p.write_text(s)
+          print("Both duplicate Java resources excluded!")
           PY
 
       - name: 4 Build APK
         run: |
           set -euo pipefail
-
           cd QuestiPhone
           gradle assembleDebug --no-daemon
-
           test -s app/build/outputs/apk/debug/app-debug.apk
-
-          echo "APK successfully built"
 
       - name: 5 Upload APK
         uses: actions/upload-artifact@v4
