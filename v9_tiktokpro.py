@@ -83,18 +83,28 @@ def read_package(apk):
     with zipfile.ZipFile(apk) as z:
         return axml_package(z.read("AndroidManifest.xml"))
 
-# ---------- 1. find base APK ----------
-base = None
 
-    for c in [Path("tiktokpro/base.apk")] + sorted(Path("tiktokpro").glob("*.apk")):
-        if c.exists(): base = c; break
+# ---------- 1. find base APK ----------
+CANDS = [Path("tiktokpro/base.apk"), Path("base.apk")] \
+    + sorted(Path("tiktokpro").glob("*.apk")) \
+    + sorted(Path(".").glob("*.apk"))
+base = None
+for c in CANDS:
+    if c.exists():
+        base = c
+        break
 if base is None and APK_URL:
-    base = Path("tiktokpro/base.apk"); base.parent.mkdir(parents=True, exist_ok=True)
+    base = Path("tiktokpro/base.apk")
+    base.parent.mkdir(parents=True, exist_ok=True)
     sh(["curl", "-fL", APK_URL, "-o", str(base)])
 if base is None:
-    sys.exit("v9: no TikTok Pro APK. Commit it as tiktokpro/base.apk or set secret TIKTOK_APK_URL.")
-base_pkg = read_package(base)
-if not base_pkg: sys.exit("v9: could not read package name from " + str(base))
+    base_pkg = (os.environ.get("TIKTOK_PKG") or "com.zhiliaoapp.musically").strip()
+    NCLONES = 0
+    print("v9: NO APK -> no clones, redirecting to installed", base_pkg)
+else:
+    base_pkg = read_package(base)
+    if not base_pkg:
+        sys.exit("v9: could not read package name from " + str(base))
 print("v9: base package =", base_pkg, "| clones =", NCLONES)
 
 # ---------- 2. build clones ----------
