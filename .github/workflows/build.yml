@@ -87,22 +87,22 @@ jobs:
           p = Path("QuestiPhone/app/build.gradle")
           s = p.read_text()
 
-          if "META-INF/LICENSE.md" not in s:
-              pos = s.rfind("\n}")
-              if pos == -1:
-                  raise SystemExit("Could not locate android block")
+          marker = "excludes += ['META-INF/LICENSE.md']"
 
-              s = s[:pos] + """
-              packagingOptions {
+          if marker not in s:
+              s = s.rstrip() + """
+
+          android {
+              packaging {
                   resources {
                       excludes += ['META-INF/LICENSE.md']
                   }
               }
-          """ + s[pos:]
-
+          }
+          """
               p.write_text(s)
 
-          print("Duplicate license resource exclusion added")
+          print("Duplicate license resource exclusion configured")
           PY
 
       - name: 4 Build APK
