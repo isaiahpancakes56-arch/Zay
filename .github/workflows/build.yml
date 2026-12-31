@@ -1,9 +1,13 @@
-name: Build QuestiPhone APK
+name: apk
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -14,6 +18,8 @@ jobs:
       TIKTOK_PRO_PKG: ${{ vars.TIKTOK_PRO_PKG || secrets.TIKTOK_PRO_PKG }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-java@v4
         with:
@@ -24,20 +30,104 @@ jobs:
         with:
           packages: 'platforms;android-34 build-tools;34.0.0'
 
-      - name: Run patch scripts
+      - uses: gradle/actions/setup-gradle@v3
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            tk_build
+          key: apk-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: apk-${{ runner.os }}-
+
+      - name: 1 restore base project
+        run: |
+          set -u
+          T=QuestiPhone/app/src/main/java/com/carter/questiphone/MainActivity.java
+          have() { [ -f "$T" ]; }
+          if have; then echo "base already in repo"; exit 0; fi
+
+          echo "== git history"
+          if [ "$(git rev-list --all --count -- "$T" 2>/dev/null)" != "0" ]; then
+            git checkout "$(git rev-list -n1 --all -- "$T")" -- QuestiPhone 2>/dev/null || true
+          fi
+          if have; then echo "restored from git history"; exit 0; fi
+
+          echo "== archives in repo"
+          tmp="$(mktemp -d)"
+          while IFS= read -r z; do
+            rm -rf "$tmp/x"; mkdir -p "$tmp/x"
+            case "$z" in
+              *.zip) unzip -qo "$z" -d "$tmp/x" 2>/dev/null || continue ;;
+              *) tar xzf "$z" -C "$tmp/x" 2>/dev/null || continue ;;
+            esac
+            f="$(find "$tmp/x" -name MainActivity.java -path '*com/carter/questiphone*' | head -n1)"
+            [ -z "$f" ] && continue
+            r="$(dirname "$f")"
+            while [ "$r" != "$tmp/x" ] && [ "$r" != "/" ] && [ ! -d "$r/app" ]; do r="$(dirname "$r")"; done
+            mkdir -p QuestiPhone
+            cp -a "$r"/. QuestiPhone/
+            echo "restored from $z"
+            break
+          done < <(find . -path ./.git -prune -o -type f \( -iname '*.zip' -o -iname '*.tar.gz' -o -iname '*.tgz' \) -print)
+          if have; then exit 0; fi
+
+          echo "== other helper scripts in repo"
+          for s in $(ls *.py 2>/dev/null | sort -V); do
+            case "$s" in make_zip.py|v6_qr.py|v7_fix.py|v8_codes.py|v11_tiktokpro.py) continue ;; esac
+            echo "-- $s"
+            python3 -u "$s" || echo "(ignored: $s exited non-zero)"
+            if have; then echo "base made by $s"; exit 0; fi
+          done
+
+          echo "== replay the old workflow"
+          python3 - <<'PY' > "$tmp/replay.sh" || true
+          import glob, os, yaml
+          CHAIN = ("make_zip.py", "v6_qr.py", "v7_fix.py", "v8_codes.py", "v11_tiktokpro.py")
+          for f in sorted(glob.glob(".github/workflows/*.y*ml")):
+              if os.path.basename(f) == "build.yml":
+                  continue
+              try:
+                  d = yaml.safe_load(open(f, encoding="utf-8")) or {}
+              except Exception as e:
+                  print("echo '# skip %s: %s'" % (f, str(e).replace("'", "")))
+                  continue
+              for job in (d.get("jobs") or {}).values():
+                  for st in (job.get("steps") or []):
+                      r = st.get("run") or ""
+                      if not r:
+                          continue
+                      if any(c in r for c in CHAIN):
+                          continue
+                      if any(k in r for k in ("QuestiPhone", "MainActivity", "unzip", "curl", "wget")):
+                          print("echo '>>> replay from %s'" % f)
+                          print(r)
+          PY
+          if [ -s "$tmp/replay.sh" ]; then bash "$tmp/replay.sh" || echo "(replay step failed - continuing)"; fi
+          if have; then echo "base restored by replaying the old workflow"; exit 0; fi
+
+          echo "::error::QuestiPhone base project is still missing - repo files are listed below"
+          ls -la
+          find . -path ./.git -prune -o -type f -print | head -n 100
+          exit 1
+
+      - name: 2 patch scripts
         run: |
           set -e
           for s in make_zip.py v6_qr.py v7_fix.py v8_codes.py v11_tiktokpro.py; do
-            if [ -f "$s" ]; then echo "== $s"; python3 "$s"; fi
+            if [ -f "$s" ]; then echo "== $s"; python3 -u "$s"; fi
           done
 
-      - name: Build debug APK
+      - name: 3 build apk
         run: |
           cd QuestiPhone
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: questiphone-debug
           path: QuestiPhone/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn
