@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""v10_tiktokpro.py - run after v8_codes.py, before the Gradle build.
-v10: 'Generate new user' launches the TikTok Pro APK that is on the phone
-     (sideloaded / unknown-sources APK first), never the website."""
+"""v11_tiktokpro.py - run after v8_codes.py, before the Gradle build.
+v11 = v10 (generate -> sideloaded TikTok Pro APK on the phone, never the site)
+      + self-applied Gradle fix for :app:mergeDebugJavaResource (duplicate META-INF)."""
 import glob, json, os, re, shutil, struct, subprocess, sys, zipfile
 from pathlib import Path
 
@@ -84,7 +84,66 @@ def read_package(apk):
     with zipfile.ZipFile(apk) as z:
         return axml_package(z.read("AndroidManifest.xml"))
 
-# ---------- 1. find base APK (optional in v10) ----------
+# ---------- 0. Gradle: stop :app:mergeDebugJavaResource duplicate (META-INF) ----------
+PKA = "# >>> tk-packaging v11 (auto) - do not edit"
+PKB = "# <<< tk-packaging v11 (auto)"
+
+def _gradle_candidates():
+    base = ROOT if ROOT.is_dir() else Path(".")
+    out = []
+    for name in ("build.gradle", "build.gradle.kts"):
+        for p in sorted(base.rglob(name)):
+            if set(p.parts) & {".git", ".gradle", "build", "tk_build"}:
+                continue
+            try:
+                t = p.read_text(encoding="utf-8")
+            except Exception:
+                continue
+            if ("com.android.application" in t or "com.android.library" in t
+                    or re.search(r"\bandroid\s*\{", t)):
+                out.append(p)
+    return out
+
+def _gradle_block(kts):
+    if kts:
+        q = lambda xs: "setOf(" + ", ".join('"%s"' % x for x in xs) + ")"
+    else:
+        q = lambda xs: "[" + ", ".join('"%s"' % x for x in xs) + "]"
+    return "\n".join([
+        PKA,
+        "    packaging {",
+        "        resources {",
+        "            pickFirsts += %s" % q(["**"]),
+        "            excludes += %s" % q(["META-INF/*.SF", "META-INF/*.DSA",
+                                          "META-INF/*.RSA", "META-INF/MANIFEST.MF"]),
+        "        }",
+        "        jniLibs { pickFirsts += %s }" % q(["**"]),
+        "    }",
+        PKB,
+        "",
+    ])
+
+def patch_gradle():
+    cands = _gradle_candidates()
+    if not cands:
+        print("v11: GRADLE WARNING - no build.gradle found under", Path.cwd().resolve())
+    for gp in cands:
+        s = gp.read_text(encoding="utf-8")
+        s = re.sub(r"\n?[ \t]*" + re.escape(PKA) + r".*?" + re.escape(PKB) + r"[ \t]*\n?", "\n", s, flags=re.S)
+        block = _gradle_block(gp.suffix == ".kts")
+        m = re.search(r"\bandroid\s*\{", s)
+        if m:
+            j = s.index("{", m.start()) + 1
+            s = s[:j] + "\n" + block + s[j:]
+        else:
+            s = s.rstrip("\n") + "\n\nandroid {\n" + block + "}\n"
+        gp.write_text(s, encoding="utf-8")
+        print("v11: gradle packaging fix ->", gp, "(kts)" if gp.suffix == ".kts" else "(groovy)")
+
+patch_gradle()
+shutil.rmtree(WORK, ignore_errors=True)
+
+# ---------- 1. find base APK (optional in v11) ----------
 CANDS = [Path("tiktokpro/base.apk"), Path("base.apk")] \
     + sorted(Path("tiktokpro").glob("*.apk")) \
     + sorted(Path(".").glob("*.apk"))
@@ -100,12 +159,12 @@ if base is None and APK_URL:
 if base is None:
     base_pkg = (os.environ.get("TIKTOK_PKG") or PRO or "com.zhiliaoapp.musically").strip()
     NCLONES = 0
-    print("v10: no bundled base.apk -> 0 clones; the app will use the TikTok APK(s) already on the phone")
+    print("v11: no bundled base.apk -> 0 clones; the app will use the TikTok APK(s) already on the phone")
 else:
     base_pkg = read_package(base)
     if not base_pkg:
-        sys.exit("v10: could not read package name from " + str(base))
-print("v10: base package =", base_pkg, "| clones =", NCLONES, "| pinned pro =", PRO or "(auto-detect)")
+        sys.exit("v11: could not read package name from " + str(base))
+print("v11: base package =", base_pkg, "| clones =", NCLONES, "| pinned pro =", PRO or "(auto-detect)")
 
 # ---------- 2. build clones ----------
 WORK.mkdir(exist_ok=True); TKD.mkdir(parents=True, exist_ok=True)
@@ -113,7 +172,7 @@ clone_names = []
 for i in range(1, NCLONES + 1):
     sfx = "x%02d" % i
     if len(base_pkg) < 8 or "." in base_pkg[-len(sfx):] or base_pkg[-len(sfx) - 1] == ".":
-        sys.exit("v10: base package too short to rename safely: " + base_pkg)
+        sys.exit("v11: base package too short to rename safely: " + base_pkg)
     new_pkg = base_pkg[:-len(sfx)] + sfx
     clone_names.append(new_pkg)
     ks = WORK / ("ks%d.jks" % i)
@@ -144,7 +203,7 @@ for i in range(1, NCLONES + 1):
     sh([which("zipalign"), "-f", "-p", "4", tmp, ali])
     sh([which("apksigner"), "sign", "--ks", ks, "--ks-pass", "pass:android", "--key-pass", "pass:android",
         "--v1-signing-enabled", "true", "--v2-signing-enabled", "true", "--out", out, ali])
-    print("v10: built", out, "as", new_pkg)
+    print("v11: built", out, "as", new_pkg)
 
 (TKD / "tk_config.json").write_text(json.dumps({"base": base_pkg, "pro": PRO, "clones": clone_names}))
 
@@ -554,7 +613,7 @@ public class TikTokPro {
 '''
 PKGD.mkdir(parents=True, exist_ok=True)
 (PKGD / "TikTokPro.java").write_text(TikTokPro, encoding="utf-8")
-print("v10: wrote TikTokPro.java")
+print("v11: wrote TikTokPro.java")
 
 # ---------- 4. rewire tiktok URLs + loadUrl (no double-wrap) ----------
 INTENT_RE = re.compile(r'new\s+Intent\s*\(\s*(?:Intent\.)?ACTION_VIEW\s*,\s*Uri\.parse\s*\(\s*"(https?://[^"]*tiktok\.com[^"]*)"\s*\)\s*\)')
@@ -572,10 +631,10 @@ for f in sorted(JDIR.rglob("*.java")):
     s, n3 = LOAD_RE.subn(r'TikTokPro.load(\1, ', s)
     if s != o:
         f.write_text(s, encoding="utf-8"); patched += n1 + n2 + n3
-        print("v10: rewired %s  (intents=%d urls=%d loadUrl=%d)" % (f, n1, n2, n3))
-print("v10: total tiktok hooks =", patched)
+        print("v11: rewired %s  (intents=%d urls=%d loadUrl=%d)" % (f, n1, n2, n3))
+print("v11: total tiktok hooks =", patched)
 if patched == 0:
-    print("v10: WARNING - no tiktok.com URL in java; check PhoneUi.java")
+    print("v11: WARNING - no tiktok.com URL in java; check PhoneUi.java")
 
 # ---------- 5. boot() in Activity.onCreate ----------
 for f in sorted(JDIR.rglob("*.java")):
@@ -585,20 +644,34 @@ for f in sorted(JDIR.rglob("*.java")):
         s2 = re.sub(r'(super\.onCreate\s*\([^;]*\)\s*;)',
                     r'\1\n        com.carter.questiphone.TikTokPro.boot(this);', s, count=1)
         if s2 != s:
-            f.write_text(s2, encoding="utf-8"); print("v10: boot() ->", f)
+            f.write_text(s2, encoding="utf-8"); print("v11: boot() ->", f)
 
-# ---------- 6. manifest permissions + queries ----------
+# ---------- 6. manifest permissions + queries (idempotent) ----------
 mf = next(SRC.rglob("AndroidManifest.xml"))
-m = mf.read_text(encoding="utf-8")
+m = mf.read_text(encoding="utf-8"); om = m
+perm = []
 if "REQUEST_INSTALL_PACKAGES" not in m:
-    pk = "".join('        <package android:name="%s"/>\n' % p for p in [base_pkg] + clone_names)
-    block = ('    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n'
-             '    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>\n'
-             '    <queries>\n' + pk +
-             '        <intent><action android:name="android.intent.action.VIEW"/>'
-             '<data android:scheme="https"/></intent>\n    </queries>\n\n    <application')
-    m = m.replace("<application", block, 1)
-    mf.write_text(m, encoding="utf-8"); print("v10: manifest patched")
+    perm.append('    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>')
+if "QUERY_ALL_PACKAGES" not in m:
+    perm.append('    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>')
+if perm:
+    m = m.replace("<application", "\n".join(perm) + "\n\n    <application", 1)
+pk = ""
+for p in [base_pkg] + clone_names:
+    if ('android:name="%s"' % p) not in m:
+        pk += '        <package android:name="%s"/>\n' % p
+if pk:
+    if "<queries>" in m:
+        m = m.replace("<queries>", "<queries>\n" + pk.rstrip("\n"), 1)
+    else:
+        m = m.replace("<application",
+            "    <queries>\n" + pk +
+            '        <intent><action android:name="android.intent.action.VIEW"/>'
+            '<data android:scheme="https"/></intent>\n    </queries>\n\n    <application', 1)
+if m != om:
+    mf.write_text(m, encoding="utf-8"); print("v11: manifest patched")
+else:
+    print("v11: manifest already ok")
 
 shutil.rmtree(WORK, ignore_errors=True)
-print("v10: DONE  clones:", ", ".join(clone_names))
+print("v11: DONE  clones:", ", ".join(clone_names))
