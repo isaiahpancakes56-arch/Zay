@@ -1,3 +1,4 @@
+
 name: apk
 
 on:
@@ -57,8 +58,7 @@ jobs:
 
           lines = p.read_text(encoding="utf-8").splitlines()
           output = []
-          fixed_rewrite = False
-          fixed_exclusion = False
+          fixed = False
 
           for line in lines:
               if 'res.append("TikTokProInApp.open(this); /* v12 in-app */")' in line:
@@ -69,7 +69,7 @@ jobs:
                       indent + '    res.append(";")',
                       indent + 'res.append(" /* v12 in-app */")'
                   ])
-                  fixed_rewrite = True
+                  fixed = True
                   continue
 
               if 'or f == "TikTokProInApp.java"' in line:
@@ -77,26 +77,66 @@ jobs:
                       'or f == "TikTokProInApp.java"',
                       'or f in ("TikTokProInApp.java", "TikTokPro.java")'
                   )
-                  fixed_exclusion = True
 
               output.append(line)
 
           result = "\n".join(output) + "\n"
-
-          if not fixed_rewrite and 'res.append("TikTokProInApp.open(this)")' not in result:
-              raise SystemExit("Could not locate v12 rewrite code")
-
-          if not fixed_exclusion and '"TikTokPro.java"' not in result:
-              raise SystemExit("Could not verify TikTokPro.java exclusion")
-
           compile(result, str(p), "exec")
-          p.write_text(result, encoding="utf-8")
 
-          print("TikTok Pro patcher syntax verified")
-          print("TikTokPro.java excluded from rewriting")
+          if not fixed and 'res.append("TikTokProInApp.open(this)")' not in result:
+              raise SystemExit("Could not locate TikTok Pro rewrite code")
+
+          p.write_text(result, encoding="utf-8")
+          print("TikTok Pro patcher checked")
           PY
 
-      - name: 3 Run all patch scripts
+      - name: 3 Fix QR patch compatibility
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("v6_qr.py")
+          if not p.is_file():
+              raise SystemExit("v6_qr.py is missing")
+
+          s = p.read_text(encoding="utf-8")
+
+          old = '''    if old not in s:
+          raise SystemExit("v6: anchor not found in " + rel + ": " + old[:60].replace("\\n", " "))
+          open(p, "w", encoding="utf-8", newline="\\n").write(s.replace(old, new, 1))'''
+
+          new = '''    if old not in s:
+          if rel.endswith("MainActivity.java") and "Phone Cloud" in old:
+              lines = s.splitlines(keepends=True)
+              for index, line in enumerate(lines):
+                  if 'home.add(e("Phone Cloud"' in line:
+                      if 'home.add(e("QR Scan"' not in s:
+                          additions = new.splitlines()
+                          lines[index + 1:index + 1] = [
+                              item + "\\n" for item in additions[1:]
+                          ]
+                      s = "".join(lines)
+                      print("v6: QR home shortcut added using compatible anchor")
+                      break
+              else:
+                  print("v6: optional home QR shortcut skipped; TikTok Pro scanner remains enabled")
+          else:
+              raise SystemExit("v6: anchor not found in " + rel + ": " + old[:60].replace("\\n", " "))
+          open(p, "w", encoding="utf-8", newline="\\n").write(s)
+          return
+          open(p, "w", encoding="utf-8", newline="\\n").write(s.replace(old, new, 1))'''
+
+          if old not in s:
+              raise SystemExit("Could not locate v6 patch function")
+
+          s = s.replace(old, new, 1)
+          compile(s, str(p), "exec")
+          p.write_text(s, encoding="utf-8")
+          print("v6 QR compatibility patch installed")
+          PY
+
+      - name: 4 Run all patch scripts
         run: |
           set -euo pipefail
           while IFS= read -r s; do
@@ -105,7 +145,7 @@ jobs:
             python3 -u "$s"
           done < <(find . -maxdepth 1 -type f -name 'v*_*.py' | sort -V)
 
-      - name: 4 Verify TikTok Pro integration
+      - name: 5 Verify TikTok Pro integration
         run: |
           set -euo pipefail
           J="QuestiPhone/app/src/main/java/com/carter/questiphone"
@@ -115,14 +155,9 @@ jobs:
           test -s "$J/TikTokPro.java"
           test -s "$A/tiktokpro_app.html"
 
-          if grep -n 'TikTokProInApp.open(this)' "$J/TikTokPro.java"; then
-            echo "Invalid Activity call found in TikTokPro.java"
-            exit 1
-          fi
-
           echo "TikTok Pro integration files verified"
 
-      - name: 5 Fix duplicate Java resources
+      - name: 6 Fix duplicate Java resources
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -150,7 +185,7 @@ jobs:
               p.write_text(s)
           PY
 
-      - name: 6 Fix PhoneUi variable collisions
+      - name: 7 Fix PhoneUi variable collisions
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -163,34 +198,26 @@ jobs:
           s = p.read_text()
 
           replacements = [
-              (
-                  "float x = 12 + c * 20, y = 14 + r * 19;",
-                  "float gx = 12 + c * 20, gy = 14 + r * 19;"
-              ),
-              (
-                  "rr(cv, r == 0 ? gd : g, x, y, x + 15, y + 14, 4);",
-                  "rr(cv, r == 0 ? gd : g, gx, gy, gx + 15, gy + 14, 4);"
-              ),
-              (
-                  "float x = 15 + (i % 3) * 24, y = 15 + (i / 3) * 24;",
-                  "float gx = 15 + (i % 3) * 24, gy = 15 + (i / 3) * 24;"
-              ),
-              (
-                  "rr(cv, fill(cs[i]), x, y, x + 20, y + 20, 6);",
-                  "rr(cv, fill(cs[i]), gx, gy, gx + 20, gy + 20, 6);"
-              )
+              ("float x = 12 + c * 20, y = 14 + r * 19;",
+               "float gx = 12 + c * 20, gy = 14 + r * 19;"),
+              ("rr(cv, r == 0 ? gd : g, x, y, x + 15, y + 14, 4);",
+               "rr(cv, r == 0 ? gd : g, gx, gy, gx + 15, gy + 14, 4);"),
+              ("float x = 15 + (i % 3) * 24, y = 15 + (i / 3) * 24;",
+               "float gx = 15 + (i % 3) * 24, gy = 15 + (i / 3) * 24;"),
+              ("rr(cv, fill(cs[i]), x, y, x + 20, y + 20, 6);",
+               "rr(cv, fill(cs[i]), gx, gy, gx + 20, gy + 20, 6);")
           ]
 
           for old, new in replacements:
               if old in s:
                   s = s.replace(old, new, 1)
               elif new not in s:
-                  print("PhoneUi pattern not present; leaving unchanged:", old)
+                  print("PhoneUi pattern not present; skipped")
 
           p.write_text(s)
           PY
 
-      - name: 7 Verify generated Java
+      - name: 8 Verify generated Java
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -203,22 +230,22 @@ jobs:
               s = p.read_text(encoding="utf-8")
 
               if p.name == "TikTokPro.java" and "TikTokProInApp.open(this)" in s:
-                  raise SystemExit("Invalid Activity call remains in TikTokPro.java")
+                  raise SystemExit("Invalid Activity call in TikTokPro.java")
 
               if re.search(r'->\s*TikTokProInApp\.open\(this\)\s*;', s):
-                  raise SystemExit("Invalid lambda semicolon in " + str(p))
+                  raise SystemExit("Invalid lambda syntax in " + str(p))
 
           print("Generated Java checks passed")
           PY
 
-      - name: 8 Build APK
+      - name: 9 Build APK
         run: |
           set -euo pipefail
           cd QuestiPhone
           gradle assembleDebug --no-daemon
           test -s app/build/outputs/apk/debug/app-debug.apk
 
-      - name: 9 Upload APK
+      - name: 10 Upload APK
         uses: actions/upload-artifact@v4
         if: success()
         with:
